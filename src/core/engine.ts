@@ -856,7 +856,7 @@ export class GwkEngine extends EventEmitter {
       }
       if (lastIdx >= 0) {
         const lr = actor.respCache.get(snap.responses[lastIdx].key);
-        lastPreview = (lr?.text || "").replace(/\s+/g, " ").slice(0, 180);
+        lastPreview = (lr?.text || "").replace(/\r\n/g, "\n").replace(/\n{2,}/g, "\n").trim().slice(0, 220);
       }
     }
 

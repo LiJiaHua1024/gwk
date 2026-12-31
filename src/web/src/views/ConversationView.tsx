@@ -71,7 +71,7 @@ export function ConversationView({
           <button className="btn" onClick={onBack}><ArrowLeft size={14} /> 返回</button>
           <div>
             <div style={{ fontSize: 18, fontWeight: 600 }}>{conv.title}</div>
-            <div className="conv-id mono">{conv.id} · 模式判定依据：{conv.modeReason}</div>
+            <div className="conv-id mono">{conv.id}</div>
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -106,9 +106,9 @@ export function ConversationView({
           )}
 
           <div>
-            <h3 style={{ margin: "6px 0 8px", fontSize: 15 }}>手动发送消息（经统一焦点租约）</h3>
+            <h3 style={{ margin: "6px 0 8px", fontSize: 15 }}>发送消息</h3>
             <div style={{ display: "flex", gap: 8 }}>
-              <input className="input" placeholder="输入例如：继续" value={msg} onChange={(e) => setMsg(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void doSend()} />
+              <input className="input" placeholder="输入消息" value={msg} onChange={(e) => setMsg(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void doSend()} />
               <button className="btn btn-primary" disabled={!conv.open || !msg.trim()} onClick={() => void doSend()}>
                 <Send size={14} /> 发送
               </button>
@@ -119,7 +119,7 @@ export function ConversationView({
 
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <h3 style={{ margin: 0, fontSize: 15 }}>模式覆盖（对话 vs 任务）</h3>
+            <h3 style={{ margin: 0, fontSize: 15 }}>会话模式</h3>
             <div className="segmented">
               {(["auto", "task", "chat"] as const).map((m) => {
                 const active = (m === "auto" && !conv.modeOverride) || conv.modeOverride === m;
@@ -129,18 +129,17 @@ export function ConversationView({
                     className={active ? "active" : ""}
                     onClick={() => void patchConv({ modeOverride: m === "auto" ? null : (m as ConversationMode) })}
                   >
-                    {m === "auto" ? "自动识别" : m === "task" ? "强制任务" : "强制对话"}
+                    {m === "auto" ? "自动" : m === "task" ? "任务" : "对话"}
                   </button>
                 );
               })}
             </div>
-            <div className="kpi-sub">网络抽风导致 Gemini 渲染错模式时，可在这里强制指定，避免误触发死流重载。</div>
           </div>
 
           <div className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <h3 style={{ margin: 0, fontSize: 15 }}>可选完成条件（Goal · 仅监督模式使用）</h3>
-            <input className="input" placeholder="留空表示不绑定具体目标（推荐）" value={goalInput} onChange={(e) => setGoalInput(e.target.value)} />
-            <input className="input" placeholder="可选：达成时执行的唤醒命令（wake）" value={wakeInput} onChange={(e) => setWakeInput(e.target.value)} />
+            <h3 style={{ margin: 0, fontSize: 15 }}>完成条件</h3>
+            <input className="input" placeholder="可选" value={goalInput} onChange={(e) => setGoalInput(e.target.value)} />
+            <input className="input" placeholder="唤醒命令（可选）" value={wakeInput} onChange={(e) => setWakeInput(e.target.value)} />
             <div style={{ display: "flex", gap: 8 }}>
               <button className="btn btn-tonal" onClick={() => void patchConv({ goal: goalInput || null, wakeCommand: wakeInput || null })}>保存条件</button>
               {conv.goal && <button className="btn" onClick={() => { setGoalInput(""); setWakeInput(""); void patchConv({ goal: null }); }}>清除</button>}
@@ -153,7 +152,7 @@ export function ConversationView({
       </div>
 
       <section className="card">
-        <h3 style={{ margin: "0 0 12px", fontSize: 15 }}>单会话模块覆盖（默认继承全局）</h3>
+        <h3 style={{ margin: "0 0 12px", fontSize: 15 }}>模块覆盖</h3>
         <div className="module-grid">
           {MODULE_DEFINITIONS.map((m) => {
             const ov = conv.overrides[m.id];

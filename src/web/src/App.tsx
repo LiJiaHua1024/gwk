@@ -21,11 +21,11 @@ type Page = "overview" | "conversation" | "modules" | "protocols" | "audit" | "d
 
 const PAGE_META: Record<Page, string> = {
   overview: "会话总览",
-  conversation: "会话详情与接管",
-  modules: "模块与阈值配置",
-  protocols: "协议指令与自测",
-  audit: "监督与审计日志",
-  diagnostics: "DOM 诊断与沙箱维护",
+  conversation: "会话详情",
+  modules: "模块配置",
+  protocols: "协议指令",
+  audit: "审计日志",
+  diagnostics: "诊断",
 };
 
 export function App() {
@@ -63,10 +63,14 @@ export function App() {
     <div className="app-shell">
       <aside className="nav-rail">
         <div className="brand">
-          <div className="brand-mark">G</div>
+          <div className="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+              <path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" />
+              <circle cx="12" cy="12" r="2.75" fill="currentColor" />
+            </svg>
+          </div>
           <div>
             <div className="brand-title">gwk</div>
-            <div className="brand-sub">Gemini Work Keeper</div>
           </div>
         </div>
         {navItems.map((item) => (
@@ -82,10 +86,9 @@ export function App() {
         <div className="nav-footer">
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <Activity size={14} />
-            <span>SSE: {connected ? "实时已连接" : "重连中…"}</span>
+            <span>{connected ? "已连接" : "重连中"}</span>
           </div>
-          <div>版本 v{snapshot?.version ?? "0.1.0"}</div>
-          <div>单机回环监听 · 零遥测</div>
+          <div>v{snapshot?.version ?? "0.1.0"}</div>
         </div>
       </aside>
 
@@ -93,19 +96,22 @@ export function App() {
         <header className="top-bar">
           <div className="top-title">{PAGE_META[page]}</div>
           <div className="top-pills">
-            <span className={`chip ${snapshot?.cdpConnected ? "chip-success" : "chip-error"}`}>
-              <span className="dot" />
-              CDP {snapshot?.cdpConnected ? `:${snapshot.cdpPort}` : "未连接"}
-            </span>
-            <span className="chip chip-primary">
-              标签槽位 {snapshot?.openTabs ?? 0} / {snapshot?.maxOpenTabs ?? 5}
-            </span>
+            {!snapshot?.cdpConnected && (
+              <span className="chip chip-error">CDP 离线</span>
+            )}
+            {snapshot?.cdpConnected && (
+              <span style={{ fontSize: 12.5, color: "var(--md-on-surface-variant)", fontVariantNumeric: "tabular-nums" }}>
+                CDP {snapshot.cdpPort}
+              </span>
+            )}
             {snapshot?.totalMemoryMb !== null && snapshot?.totalMemoryMb !== undefined && (
-              <span className="chip">JS Heap {snapshot.totalMemoryMb} MB</span>
+              <span style={{ fontSize: 12.5, color: "var(--md-on-surface-variant)", fontVariantNumeric: "tabular-nums" }}>
+                {snapshot.totalMemoryMb} MB
+              </span>
             )}
             <button
               className="btn btn-icon"
-              title="切换浅色/深色主题"
+              title="切换主题"
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
             >
               {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}

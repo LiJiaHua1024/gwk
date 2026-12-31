@@ -5,12 +5,12 @@ import { MODULE_DEFINITIONS } from "../../../shared/modules";
 import type { DaemonSnapshot, GwkThresholds, ModuleGroup, ModuleId } from "../../../shared/types";
 
 const GROUP_TITLES: Record<ModuleGroup, string> = {
-  health: "生存与自愈",
-  discovery: "会话发现与内存控制",
+  health: "自愈",
+  discovery: "发现与内存",
   approval: "自动交互",
-  continue: "确定性自动续跑（零 LLM）",
-  sandbox: "沙箱维护",
-  supervision: "有监督能力（按需引入 AI / 人工）",
+  continue: "自动续跑",
+  sandbox: "沙箱",
+  supervision: "有监督",
 };
 
 const THRESHOLD_LABELS: Record<keyof GwkThresholds, string> = {
@@ -83,11 +83,9 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
         const mods = MODULE_DEFINITIONS.filter((m) => m.group === g);
         return (
           <section key={g} className="card">
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
               <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>{GROUP_TITLES[g]}</h2>
-              <span className={`chip ${g === "supervision" ? "chip-purple" : "chip-success"}`}>
-                {g === "supervision" ? "有监督 · AI/人工" : "无监督 · 零 LLM"}
-              </span>
+              {g === "supervision" && <span className="chip chip-purple">需配置服务</span>}
             </div>
             <div className="module-grid">
               {mods.map((m) => {
@@ -97,9 +95,8 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
                     <div style={{ minWidth: 0 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 500 }}>
                         <span>{m.title}</span>
-                        <span className="conv-id mono">{m.id}</span>
                       </div>
-                      <div style={{ fontSize: 12, color: "var(--md-on-surface-variant)", marginTop: 2 }}>{m.description}</div>
+                      <div className="conv-id mono" style={{ marginTop: 2 }}>{m.id}</div>
                     </div>
                     <button
                       type="button"
@@ -119,11 +116,11 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
 
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>阈值与有监督后端配置</h2>
+          <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>阈值与服务</h2>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             {savedMsg && <span className="chip chip-success">{savedMsg}</span>}
             <button className="btn btn-primary" onClick={() => void saveSettings()}>
-              <Save size={14} /> 保存并热生效
+              <Save size={14} /> 保存
             </button>
           </div>
         </div>
@@ -149,45 +146,45 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
             <input className="input" value={continueText} onChange={(e) => setContinueText(e.target.value)} />
           </div>
           <div className="field">
-            <label>额外可重试报错正则（每行一条，内置已含「Gemini 目前无法回答。请稍后重试。」）</label>
+            <label>额外报错正则</label>
             <textarea className="textarea mono" style={{ minHeight: 72 }} value={extraErrors} onChange={(e) => setExtraErrors(e.target.value)} />
           </div>
         </div>
 
         <div className="split-2">
           <div className="field">
-            <label>Drive 总线允许目录（仅用于固定模板替换 `{"{folder}"}`）</label>
+            <label>Drive 目录</label>
             <input className="input mono" value={driveBusFolder} onChange={(e) => setDriveBusFolder(e.target.value)} />
           </div>
           <div className="field">
-            <label>Drive 写授权固定模板（绝不拼接模型回复中的不可信文本）</label>
+            <label>Drive 授权模板</label>
             <input className="input" value={driveBusGrantText} onChange={(e) => setDriveBusGrantText(e.target.value)} />
           </div>
         </div>
 
         <div className="form-grid">
           <div className="field">
-            <label>LLM Base URL（OpenAI 兼容）</label>
+            <label>LLM Base URL</label>
             <input className="input mono" value={supervision.baseUrl} onChange={(e) => setSupervision((p) => ({ ...p, baseUrl: e.target.value }))} />
           </div>
           <div className="field">
-            <label>模型 ID</label>
+            <label>模型</label>
             <input className="input mono" value={supervision.model} onChange={(e) => setSupervision((p) => ({ ...p, model: e.target.value }))} />
           </div>
           <div className="field">
-            <label>API Key 环境变量名</label>
+            <label>API Key 环境变量</label>
             <input className="input mono" value={supervision.apiKeyEnv} onChange={(e) => setSupervision((p) => ({ ...p, apiKeyEnv: e.target.value }))} />
           </div>
           <div className="field">
-            <label>Webhook 通知地址（可选）</label>
+            <label>Webhook URL</label>
             <input className="input mono" value={supervision.notifyWebhookUrl || ""} onChange={(e) => setSupervision((p) => ({ ...p, notifyWebhookUrl: e.target.value || null }))} />
           </div>
           <div className="field">
-            <label>Notify 命令（可选）</label>
+            <label>Notify 命令</label>
             <input className="input mono" value={supervision.notifyCommand || ""} onChange={(e) => setSupervision((p) => ({ ...p, notifyCommand: e.target.value || null }))} />
           </div>
           <div className="field">
-            <label>Manager 升级命令（可选）</label>
+            <label>Manager 命令</label>
             <input className="input mono" value={supervision.managerCommand || ""} onChange={(e) => setSupervision((p) => ({ ...p, managerCommand: e.target.value || null }))} />
           </div>
         </div>
