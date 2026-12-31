@@ -160,11 +160,11 @@ export function planDiscovery({
       if (item.pinned && item.running) trySchedule(item, "pinned_running");
     }
 
-    // Reopen previously closed conversations ONLY if they are actively running again after cooldown.
-    // Idle closed conversations (especially manually closed ones) stay closed until genuinely active.
+    // Reopen auto-closed recent conversations after cooldown when slots are available, even if !item.running
+    // (tasks waiting for Allow, hitting step limits, or showing retryable errors appear idle in the sidebar).
+    // Manually closed conversations remain suppressed while idle, and reopen automatically once running again.
     for (const item of topRecent) {
       if (slotsLeft() <= 0) break;
-      if (!item.running) continue;
       if (manualClosed[item.id]) continue;
       const closedAt = nextState.autoClosedAt[item.id] || 0;
       if (closedAt > 0 && nowMs - closedAt >= thresholds.reopenCooldownMin * 60_000) {
