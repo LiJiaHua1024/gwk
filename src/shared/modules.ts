@@ -137,6 +137,15 @@ export const MODULE_DEFINITIONS: ModuleDefinition[] = [
     thresholdKeys: ["diskGraceMin", "diskCooldownMin"],
   },
   {
+    id: "sandbox.driveBusGrant",
+    group: "sandbox",
+    title: "Drive 总线写授权",
+    description: "默认关闭；开启后响应 <<<GW_REQ:DRIVE_WRITE>>> 或写保护拦截，发送固定本地模板授权写入总线目录（绝不回显不可信文本）",
+    defaultEnabled: false,
+    tier: "unsupervised",
+    thresholdKeys: ["driveGrantCooldownMin"],
+  },
+  {
     id: "supervision.llmClassifier",
     group: "supervision",
     title: "AI 四分类监督",
@@ -149,10 +158,10 @@ export const MODULE_DEFINITIONS: ModuleDefinition[] = [
     id: "supervision.manager",
     group: "supervision",
     title: "Manager 介入升级",
-    description: "有监督：仅在 <<<GW_REQ:HELP>>>、清理失败或确认卡死时调用外部 Manager 命令协助",
+    description: "有监督：在 <<<GW_REQ:HELP>>>、写保护受阻、频繁 Allow 抖动或清理失败时唤醒外部 Manager 灵活协助",
     defaultEnabled: false,
     tier: "supervised",
-    thresholdKeys: [],
+    thresholdKeys: ["highAllowBurstCount", "highAllowBurstMin"],
   },
   {
     id: "supervision.notify",

@@ -14,6 +14,7 @@ export type ModuleId =
   | "continue.sentinel"
   | "continue.errorPattern"
   | "sandbox.diskCleanup"
+  | "sandbox.driveBusGrant"
   | "supervision.llmClassifier"
   | "supervision.manager"
   | "supervision.notify";
@@ -52,6 +53,9 @@ export interface GwkThresholds {
   pinnedProbeIntervalSec: number;
   diskGraceMin: number;
   diskCooldownMin: number;
+  driveGrantCooldownMin: number;
+  highAllowBurstCount: number;
+  highAllowBurstMin: number;
   maxTabMemoryMb: number;
   maxSendAttempts: number;
   reconcileMaxChecks: number;
@@ -82,12 +86,14 @@ export interface GwkConfig {
   modules: Record<ModuleId, boolean>;
   thresholds: GwkThresholds;
   continueText: string;
+  driveBusFolder: string;
+  driveBusGrantText: string;
   errorPatterns: string[];
   diskPatterns: string[];
   supervision: SupervisionConfig;
 }
 
-export type SentinelKind = "CONTINUE" | "DISK_CLEANUP" | "HELP";
+export type SentinelKind = "CONTINUE" | "DISK_CLEANUP" | "DRIVE_WRITE" | "HELP";
 
 export interface SentinelRequest {
   kind: SentinelKind;

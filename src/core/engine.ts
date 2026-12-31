@@ -7,7 +7,7 @@ import { ensureBrowser } from "../cdp/chrome.js";
 import { FocusLease } from "../cdp/focus-lease.js";
 import { buildPageAgentScript } from "../cdp/page-agent.js";
 import { buildConvUrl, convIdFromUrl, defaultConfigPath, defaultDataDir, isValidConvId, loadConfig, mergeConfig, saveConfigAtomic } from "./config.js";
-import { matchDiskFull, matchRetryableError } from "./error-patterns.js";
+import { matchDiskFull, matchDriveWriteBlocked, matchRetryableError } from "./error-patterns.js";
 import { GwkStore, type TurnRecord } from "../store/db.js";
 import { resolveEffectiveModules } from "../shared/modules.js";
 import { parseSentinels } from "../shared/sentinel.js";
@@ -90,6 +90,9 @@ interface TabActor {
   diskReason: string | null;
   lastDiskCleanupAt: number;
   cleaningDisk: boolean;
+  lastDriveGrantAt: number;
+  allowTimestamps: number[];
+  lastHighAllowAlertAt: number;
   memoryMb: number | null;
   lastMemAt: number;
   lastShotAt: number;
@@ -580,6 +583,9 @@ export class GwkEngine extends EventEmitter {
       diskReason: null,
       lastDiskCleanupAt: 0,
       cleaningDisk: false,
+      lastDriveGrantAt: 0,
+      allowTimestamps: [],
+      lastHighAllowAlertAt: 0,
       memoryMb: null,
       lastMemAt: 0,
       lastShotAt: 0,
@@ -731,7 +737,22 @@ export class GwkEngine extends EventEmitter {
       const diff = snap.approved - actor.lastApproved;
       actor.lastApproved = snap.approved;
       actor.lastActivityAt = nowMs;
+      for (let k = 0; k < diff; k++) actor.allowTimestamps.push(nowMs);
       this.audit({ convId, category: "approval", action: "allow.click", outcome: "ok", summary: `已自动批准 ${diff} 次操作（累计 ${snap.approved}）` });
+
+      // Detect high-frequency Allow bursts (e.g. Gemini falling back to third-party RPC instead of Drive Bus).
+      const burstWinMs = Math.max(1, this.config.thresholds.highAllowBurstMin) * 60_000;
+      actor.allowTimestamps = actor.allowTimestamps.filter((ts) => nowMs - ts < burstWinMs);
+      if (
+        this.config.thresholds.highAllowBurstCount > 0 &&
+        actor.allowTimestamps.length >= this.config.thresholds.highAllowBurstCount &&
+        nowMs - actor.lastHighAllowAlertAt >= Math.max(burstWinMs, 10 * 60_000)
+      ) {
+        actor.lastHighAllowAlertAt = nowMs;
+        const msg = `${this.config.thresholds.highAllowBurstMin} 分钟内已连续自动批准 ${actor.allowTimestamps.length} 次，疑似频繁触发外部 RPC 弹窗（可检查是否改走 Drive 总线或提供授权）`;
+        this.audit({ convId, category: "supervision", action: "allow.burst", outcome: "info", summary: msg });
+        void this.escalate(convId, "HIGH_ALLOW_RATE", msg);
+      }
     }
     if (snap.choices > actor.lastChoices) {
       actor.lastChoices = snap.choices;
@@ -992,13 +1013,46 @@ export class GwkEngine extends EventEmitter {
       return;
     }
 
+    const driveReq = sentinels.find((s) => s.kind === "DRIVE_WRITE");
+    if (driveReq) {
+      if (eff["sandbox.driveBusGrant"]) {
+        await this.executeDriveBusGrant(actor, convId, snap, turnKey, "drive_grant_sentinel");
+      } else {
+        this.store.upsertTurn({
+          convId, turnKey, source: "drive_grant_sentinel", state: "help_escalated", textHash,
+          attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+          decisionLabel: "DRIVE_WRITE", lastError: "drive-bus-grant-disabled", createdAt: nowMs, updatedAt: nowMs,
+        });
+        this.audit({ convId, category: "sandbox", action: "drive_grant.blocked", outcome: "blocked", summary: "收到 <<<GW_REQ:DRIVE_WRITE>>>，但 sandbox.driveBusGrant 未开启，已转交监督/通知" });
+        await this.escalate(convId, "DRIVE_WRITE_BLOCKED", `Gemini 请求授权写入 Drive 总线目录（${this.config.driveBusFolder}），但自动授权开关未启用`);
+      }
+      return;
+    }
+
     const continueReq = sentinels.find((s) => s.kind === "CONTINUE");
     if (continueReq && eff["continue.sentinel"]) {
       await this.executeContinue(actor, convId, snap, turnKey, "sentinel", latest.key, null);
       return;
     }
 
-    // 2b) Fallback disk-full pattern detection.
+    // 2b) Fallback Workspace Drive write-protection detection.
+    const driveBlock = matchDriveWriteBlocked(cached.text);
+    if (driveBlock) {
+      if (eff["sandbox.driveBusGrant"]) {
+        await this.executeDriveBusGrant(actor, convId, snap, turnKey, "drive_grant_pattern");
+      } else {
+        this.store.upsertTurn({
+          convId, turnKey, source: "drive_grant_pattern", state: "help_escalated", textHash,
+          attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+          decisionLabel: "DRIVE_WRITE_BLOCKED", lastError: driveBlock, createdAt: nowMs, updatedAt: nowMs,
+        });
+        this.audit({ convId, category: "sandbox", action: "drive_grant.detected", outcome: "info", summary: `检测到 Google Drive 写保护拦截（${driveBlock}），已转交监督/通知` });
+        await this.escalate(convId, "DRIVE_WRITE_BLOCKED", `检测到 Google Drive 写保护拦截：${driveBlock}`);
+      }
+      return;
+    }
+
+    // 2c) Fallback disk-full pattern detection.
     if (eff["sandbox.diskCleanup"]) {
       const diskMatch = matchDiskFull(cached.text, this.config.diskPatterns);
       if (diskMatch && !actor.diskFullAt) {
@@ -1011,6 +1065,67 @@ export class GwkEngine extends EventEmitter {
     // 2c) Optional supervised LLM 4-class classification (only when no deterministic sentinel fired!).
     if (eff["supervision.llmClassifier"]) {
       this.enqueueClassify(actor, convId, snap, turnKey, cached.text, !latest.done, latest.key, null, goalCondition);
+    }
+  }
+
+  private renderDriveGrantMessage(): string {
+    return this.config.driveBusGrantText.replaceAll("{folder}", this.config.driveBusFolder);
+  }
+
+  private async executeDriveBusGrant(
+    actor: TabActor,
+    convId: string,
+    snap: PageSnap,
+    turnKey: string,
+    source: "drive_grant_sentinel" | "drive_grant_pattern",
+  ): Promise<void> {
+    const nowMs = Date.now();
+    const cooldownMs = Math.max(0, this.config.thresholds.driveGrantCooldownMin) * 60_000;
+    const text = this.renderDriveGrantMessage();
+    if (actor.lastDriveGrantAt > 0 && nowMs - actor.lastDriveGrantAt < cooldownMs) {
+      this.store.upsertTurn({
+        convId, turnKey, source, state: "help_escalated", textHash: sha1(text),
+        attempts: 0, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+        decisionLabel: "DRIVE_WRITE_COOLDOWN", lastError: "cooldown-active", createdAt: nowMs, updatedAt: nowMs,
+      });
+      this.audit({ convId, category: "sandbox", action: "drive_grant.cooldown", outcome: "skipped", summary: "Drive 授权发送仍在冷却期，已转交监督/通知避免重复授权" });
+      await this.escalate(convId, "DRIVE_WRITE_BLOCKED", "Drive 写授权已在冷却期内发送过但仍被拦截，需人工或 Manager 排查");
+      return;
+    }
+
+    const rec: TurnRecord = {
+      convId, turnKey, source, state: "sending", textHash: sha1(text),
+      attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+      decisionLabel: "DRIVE_WRITE", lastError: null, createdAt: nowMs, updatedAt: nowMs,
+    };
+    this.store.upsertTurn(rec);
+
+    // Strictly sends the local fixed authorization template — never echoes untrusted model text.
+    const res = await sendExactTextViaCdp({
+      session: actor.session,
+      focusLease: this.focusLease,
+      expectedUrl: snap.url,
+      turnKey,
+      text,
+      source: "manual",
+      expectedUserHash: snap.lastUserTextHash,
+      persistJournal: (journal) => {
+        rec.clickAttempted = journal.clickAttempted;
+        rec.journalJson = JSON.stringify(journal);
+        rec.updatedAt = Date.now();
+        this.store.upsertTurn(rec);
+      },
+    });
+    if (res.status === "sent") {
+      actor.lastDriveGrantAt = Date.now();
+      this.store.upsertTurn({ ...rec, state: "sent", lastError: null, updatedAt: Date.now() });
+      this.audit({ convId, category: "sandbox", action: `drive_grant.${source}`, outcome: "ok", summary: `已发送本地固定授权模板（目录：${this.config.driveBusFolder}）` });
+    } else if (res.status === "uncertain") {
+      this.store.upsertTurn({ ...rec, state: "reconciling", clickAttempted: true, journalJson: res.journal ? JSON.stringify(res.journal) : rec.journalJson, lastError: res.reason || "uncertain", updatedAt: Date.now() });
+      this.audit({ convId, category: "sandbox", action: `drive_grant.${source}`, outcome: "uncertain", summary: `Drive 授权发送待对账：${res.reason || ""}` });
+    } else {
+      this.store.upsertTurn({ ...rec, state: "failed", lastError: res.reason || res.status, updatedAt: Date.now() });
+      this.audit({ convId, category: "sandbox", action: `drive_grant.${source}`, outcome: "blocked", summary: `Drive 授权发送受阻：${res.reason || res.status}` });
     }
   }
 

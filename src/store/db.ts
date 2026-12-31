@@ -21,7 +21,7 @@ export type TurnState =
 export interface TurnRecord {
   convId: string;
   turnKey: string;
-  source: "sentinel" | "error_pattern" | "llm_classifier" | "disk_sentinel" | "disk_pattern";
+  source: "sentinel" | "error_pattern" | "llm_classifier" | "disk_sentinel" | "disk_pattern" | "drive_grant_sentinel" | "drive_grant_pattern";
   state: TurnState;
   textHash: string;
   attempts: number;

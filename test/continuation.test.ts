@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchDiskFull, matchRetryableError } from "../src/core/error-patterns.js";
+import { matchDiskFull, matchDriveWriteBlocked, matchRetryableError } from "../src/core/error-patterns.js";
 import { checkContinuePreconditions } from "../src/modules/continuation.js";
 
 test("matchRetryableError: matches user-observed Gemini error and ignores normal prose", () => {
@@ -16,6 +16,11 @@ test("matchDiskFull: catches ENOSPC, no space left, and Chinese phrasing", () =>
   assert.ok(matchDiskFull("OCI runtime exec failed: readonly disk space"));
   assert.ok(matchDiskFull("当前沙箱磁盘空间已满，请清理"));
   assert.equal(matchDiskFull("磁盘使用率 38%，空间充足。"), null);
+});
+
+test("matchDriveWriteBlocked: catches Workspace write-protection block", () => {
+  assert.ok(matchDriveWriteBlocked("Blocked unrequested Workspace write: the user did not clearly ask to create or modify a persistent Google Doc, Sheet, or Drive file."));
+  assert.equal(matchDriveWriteBlocked("已成功写入本地文件。"), null);
 });
 
 test("checkContinuePreconditions: blocks busy/pending/draft and supersedes stale turns", () => {

@@ -45,6 +45,21 @@ export function matchRetryableError(text: string | null | undefined, extraPatter
   return null;
 }
 
+export const BUILTIN_DRIVE_WRITE_BLOCK_PATTERNS: RegExp[] = [
+  /blocked unrequested workspace write/i,
+  /did not clearly ask to create or modify a persistent google doc,?\s*sheet,?\s*or drive file/i,
+  /未明确要求创建或修改持久(?:性|化)?\s*google\s*(?:文档|表格|云端硬盘|drive)/i,
+];
+
+export function matchDriveWriteBlocked(text: string | null | undefined): string | null {
+  if (!text || typeof text !== "string") return null;
+  for (const re of BUILTIN_DRIVE_WRITE_BLOCK_PATTERNS) {
+    const m = text.match(re);
+    if (m) return m[0];
+  }
+  return null;
+}
+
 export function matchDiskFull(text: string | null | undefined, extraPatterns: string[] = []): string | null {
   if (!text || typeof text !== "string") return null;
   const all = [...BUILTIN_DISK_FULL_PATTERNS, ...compileExtra(extraPatterns)];

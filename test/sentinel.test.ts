@@ -2,22 +2,24 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { parseSentinels } from "../src/shared/sentinel.js";
 
-test("parseSentinels: recognizes standalone CONTINUE, DISK_CLEANUP, and HELP", () => {
+test("parseSentinels: recognizes standalone CONTINUE, DISK_CLEANUP, DRIVE_WRITE, and HELP", () => {
   const input = [
     "本轮达到 120 步上限，进展已保存。",
     "<<<GW_REQ:CONTINUE>>>",
     "另外磁盘快满了：",
     "<<<GW_REQ:DISK_CLEANUP>>>",
+    "<<<GW_REQ:DRIVE_WRITE>>>",
     "<<<GW_REQ:HELP: 需要重新登录内网 registry>>>",
   ].join("\n");
   const out = parseSentinels(input);
-  assert.equal(out.length, 3);
+  assert.equal(out.length, 4);
   assert.deepEqual(
     out.map((r) => ({ kind: r.kind, reason: r.reason, lineIndex: r.lineIndex })),
     [
       { kind: "CONTINUE", reason: undefined, lineIndex: 1 },
       { kind: "DISK_CLEANUP", reason: undefined, lineIndex: 3 },
-      { kind: "HELP", reason: "需要重新登录内网 registry", lineIndex: 4 },
+      { kind: "DRIVE_WRITE", reason: undefined, lineIndex: 4 },
+      { kind: "HELP", reason: "需要重新登录内网 registry", lineIndex: 5 },
     ],
   );
 });

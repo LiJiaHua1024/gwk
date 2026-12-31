@@ -199,6 +199,22 @@ test("e2e: real Chromium + GwkEngine + HTTP/SSE API", { timeout: 60_000 }, async
     assert.equal(togResp.status, 200);
     const snap = await (await fetch(`http://127.0.0.1:${apiPort}/api/snapshot`)).json() as { config: { modules: Record<string, boolean> } };
     assert.equal(snap.config.modules["approval.choiceCard"], true);
+
+    // 9) Drive bus write authorization sentinel sends ONLY the fixed local template when enabled.
+    await fetch(`http://127.0.0.1:${apiPort}/api/modules/sandbox.driveBusGrant`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled: true }),
+    });
+    await helper.eval(`window.__addResponse("r_drive1", "Blocked unrequested Workspace write\\n<<<GW_REQ:DRIVE_WRITE>>>")`);
+    for (let i = 0; i < 20; i++) {
+      if ((await helper.eval<string[]>("window.__sentMessages")).length >= 4) break;
+      await sleep(300);
+    }
+    const sentFinal = await helper.eval<string[]>("window.__sentMessages");
+    assert.equal(sentFinal.length, 4);
+    assert.ok(sentFinal[3].includes(".gw-repl-bus"));
+    assert.equal(sentFinal[3].includes("Blocked"), false);
   } finally {
     helper?.close();
     apiServer?.close();

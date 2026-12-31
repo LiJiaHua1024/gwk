@@ -22,6 +22,7 @@
     "continue.sentinel": true,
     "continue.errorPattern": true,
     "sandbox.diskCleanup": true,
+    "sandbox.driveBusGrant": false,
     "supervision.llmClassifier": false,
     "supervision.manager": false,
     "supervision.notify": false
@@ -45,12 +46,17 @@
     "pinnedProbeIntervalSec": 120,
     "diskGraceMin": 8,
     "diskCooldownMin": 180,
+    "driveGrantCooldownMin": 15,
+    "highAllowBurstCount": 6,
+    "highAllowBurstMin": 3,
     "maxTabMemoryMb": 900,
     "maxSendAttempts": 5,
     "reconcileMaxChecks": 4,
     "reconcileIntervalMs": 5000
   },
   "continueText": "继续",
+  "driveBusFolder": ".gw-repl-bus",
+  "driveBusGrantText": "我明确授权你在 Google Drive 的 {folder} 目录创建和修改请求文件，用于本地通信总线，请继续。",
   "errorPatterns": [],
   "diskPatterns": [],
   "supervision": {

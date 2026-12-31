@@ -20,7 +20,7 @@ export const CLASSIFIER_PROMPT_TEMPLATE = `任务：对 <message> 中 Gemini Wor
 - NEEDS_CONTINUE：明确或隐含需要回复才能继续。包括：提到达到步数/轮次上限（如 120 步上限，即使未明写“请回复继续”）、中途暂停并等待回复、或出现临时可重试报错（如“Gemini 目前无法回答。请稍后重试。”“出错了，请稍后再试”“Something went wrong, please try again”）。
 - DONE_REPORT：按正常格式汇报了最终结果或阶段收尾，没有提到步数上限、没有要求回复继续、没有未解决的阻塞报错。
 - WAITING_ASYNC：明确说明已派出子智能体或后台任务，正在等待其完成，此时不应该发送消息打扰。
-- NEEDS_HELP：遇到模型自身和自动重试无法解决的阻塞，例如清理磁盘后仍失败、缺少本地授权或环境、要求人工或管理员做决策。
+- NEEDS_HELP：遇到模型自身和自动重试无法解决的阻塞，例如清理磁盘后仍失败、缺少本地授权或环境、Google Drive/Workspace 写保护拦截（如“Blocked unrequested Workspace write”）、要求人工或管理员做决策。
 
 输出契约：只输出一个 JSON 对象，格式固定为：
 {"label":"NEEDS_CONTINUE|DONE_REPORT|WAITING_ASYNC|NEEDS_HELP","reason":"15-40字中性说明"}

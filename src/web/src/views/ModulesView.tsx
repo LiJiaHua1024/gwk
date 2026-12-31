@@ -32,6 +32,9 @@ const THRESHOLD_LABELS: Record<keyof GwkThresholds, string> = {
   pinnedProbeIntervalSec: "置顶轮巡探活 (秒)",
   diskGraceMin: "满盘宽限期 (分钟)",
   diskCooldownMin: "清盘冷却 (分钟)",
+  driveGrantCooldownMin: "Drive 授权冷却 (分钟)",
+  highAllowBurstCount: "Allow 高频告警次数",
+  highAllowBurstMin: "Allow 高频统计窗 (分钟)",
   maxTabMemoryMb: "单标签 JS 堆上限 (MB)",
   maxSendAttempts: "最大发送尝试次数",
   reconcileMaxChecks: "对账确认上限次",
@@ -42,6 +45,8 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
   const [thresholds, setThresholds] = useState<GwkThresholds>({ ...snapshot.config.thresholds });
   const [supervision, setSupervision] = useState({ ...snapshot.config.supervision });
   const [continueText, setContinueText] = useState(snapshot.config.continueText);
+  const [driveBusFolder, setDriveBusFolder] = useState(snapshot.config.driveBusFolder);
+  const [driveBusGrantText, setDriveBusGrantText] = useState(snapshot.config.driveBusGrantText);
   const [extraErrors, setExtraErrors] = useState(snapshot.config.errorPatterns.join("\n"));
   const [savedMsg, setSavedMsg] = useState("");
 
@@ -59,6 +64,8 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
       body: JSON.stringify({
         thresholds,
         continueText,
+        driveBusFolder,
+        driveBusGrantText,
         errorPatterns: extraErrors.split("\n").map((s) => s.trim()).filter(Boolean),
         supervision,
       }),
@@ -144,6 +151,17 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
           <div className="field">
             <label>额外可重试报错正则（每行一条，内置已含「Gemini 目前无法回答。请稍后重试。」）</label>
             <textarea className="textarea mono" style={{ minHeight: 72 }} value={extraErrors} onChange={(e) => setExtraErrors(e.target.value)} />
+          </div>
+        </div>
+
+        <div className="split-2">
+          <div className="field">
+            <label>Drive 总线允许目录（仅用于固定模板替换 `{"{folder}"}`）</label>
+            <input className="input mono" value={driveBusFolder} onChange={(e) => setDriveBusFolder(e.target.value)} />
+          </div>
+          <div className="field">
+            <label>Drive 写授权固定模板（绝不拼接模型回复中的不可信文本）</label>
+            <input className="input" value={driveBusGrantText} onChange={(e) => setDriveBusGrantText(e.target.value)} />
           </div>
         </div>
 
