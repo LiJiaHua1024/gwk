@@ -12,9 +12,11 @@
 - **可靠发送不变量**：基于 `jslog` 回合 ID / DOM 位置而非纯文本哈希去重（同一句话撞 10 次上限也续 10 次）；全局序列化焦点租约避免多标签页互相抢前台；发送前先落盘 SQLite journal，`uncertain` 终态停止自动重试防止死循环。
 - **Material Design 3 Web UI + Ink TUI + 薄 CLI**：单一守护进程托管 HTTP/SSE API 与 Web UI，内置浅色/深色主题、实时截图、DOM 诊断探针与哨兵解析在线自测。
 
-## 快速开始
+## 快速开始与使用指南
 
 需要 **Node.js ≥ 24**（使用内置 `node:sqlite` 与原生 `WebSocket`，零原生编译依赖）和 Chrome / Chromium / Edge。
+
+### 1. 启动守护进程与控制台
 
 ```bash
 npm install
@@ -22,13 +24,30 @@ npm run build
 node dist/cli/main.js start
 ```
 
-打开 `http://127.0.0.1:19222` 即可使用 Web UI，或在 SSH 终端里运行：
+打开 `http://127.0.0.1:19222` 使用 Material Design 3 Web UI（首次需在弹出的专用浏览器窗口登录 Google），或在 SSH 终端里运行：
 
 ```bash
 node dist/cli/main.js tui
 ```
 
-常用命令：
+若已有开启调试端口的浏览器，加上 `--no-launch --port 9222` 直接附着即可。
+
+### 2. 配置 Gemini 的「自定义指令」和「全局记忆」（强烈建议同时做）
+
+为了让 Gemini Work 在撞到步数上限或沙箱满盘时主动发出确定性标记，请把 `gwk prompt zh`（或 `en`，也可直接在 Web UI「协议指令」页一键复制）输出的短文本**同时配置到两处**：
+
+1. **自定义指令（Custom Instructions / Saved info）**：打开 Gemini 设置 → 将短文本粘贴保存，对新开会话默认生效。
+2. **全局记忆（Global Memory）**：在任意一次对话里让 Gemini 把这段约定记入全局记忆（例如发送：“请把下面这段 gwk 协议记入你的全局记忆，后续对话中仅在确实需要对应动作时输出标记：……”），避免任务模式或上下文压缩时丢失约定。
+
+> **按需裁剪**：`gwk prompt` 与 Web UI「协议指令」页会自动根据你当前的配置生成最小集合——默认只包含 `CONTINUE` 和 `DISK_CLEANUP`；只有启用 `sandbox.driveBusGrant` 时才会出现 `DRIVE_WRITE`；只有启用并配置了 `supervision.manager` 或 `supervision.notify` 时才会出现 `HELP`，防止模型发出无人接应的求助后停工干等。详见 [docs/custom-instructions.md](docs/custom-instructions.md)。
+
+### 3. 选择运行模式（无监督 vs 有监督）
+
+- **无监督（默认，零 LLM）**：开箱即用。自动发现新会话与运行中的置顶会话、控制标签页上限与内存、自愈死流/空壳/卡死、自动点 `Allow`、响应 `CONTINUE` / `DISK_CLEANUP` 标记及已知内联报错。
+- **有监督（按需开启）**：在 Web UI「模块配置」或 TUI `[2] 模块` / `[4] 模型与服务` 中配置 OpenAI 兼容接口、`notify` 或 `managerCommand` 后开启对应模块。无工具四分类器不要求预填 `goal`；Manager 接入指南与提示词模板见 [docs/manager-guide.md](docs/manager-guide.md)。
+- **可选 Drive 总线写授权（`sandbox.driveBusGrant`）**：若你配合本地总线工具（如独立的 `gw-repl`）使用 Google Drive 通信目录且遇到 `Blocked unrequested Workspace write`，可开启该模块并在 Web UI / TUI / `config.json` 中自定义你的 `driveBusFolder`（默认示例为 `.gw-repl-bus`）与固定授权文案模板 `driveBusGrantText`。
+
+### 4. 常用命令
 
 ```bash
 gwk start [--port 9222] [--api-port 19222] [--headless] [--no-launch]
@@ -37,12 +56,16 @@ gwk tui
 gwk module                                # 查看所有模块开关
 gwk module approval.choiceCard on         # 热开关模块
 gwk conv <id> pause|resume|pin|unpin|reload|send "继续"
-gwk prompt zh                             # 输出可粘贴的自定义指令短协议
+gwk prompt zh                             # 输出与当前配置匹配的中文短协议
+gwk prompt en                             # 输出英文短协议
 gwk cleanup-disk --dry                    # 安全定位沙箱清盘按钮
 gwk doctor                                # 环境自检
 ```
 
-将 [docs/custom-instructions.md](docs/custom-instructions.md) 中的短文本贴进 Gemini 的「自定义指令」或全局记忆，即可启用零 LLM 确定性 `<<<GW_REQ:...>>>` 信号协议。
+## 匹配策略说明
+
+- **`<<<GW_REQ:CONTINUE>>>`**：风险不对称设计（误发一次「继续」代价极小，漏发一整夜代价很大），在代码块（` ``` ` / `~~~`）与引用块（`>`）之外的任意位置出现即触发；每回合最多发送一次。
+- **`DISK_CLEANUP` / `DRIVE_WRITE` / `HELP`**：副作用更大，要求独立成行（允许可选列表符 `-`/`*`/`•`、末尾句号/感叹号与中英文冒号），忽略代码块、引用块、反引号与句中讨论。
 
 ## 测试
 

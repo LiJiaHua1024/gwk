@@ -1,6 +1,6 @@
 # Gemini Work 自定义指令 / 全局记忆（gwk 信号协议）
 
-把下面任一版本直接贴进 Gemini 的「自定义指令」（Custom Instructions）或让它写入全局记忆即可。正文故意压到最短，不干扰正常任务执行。
+把下面任一版本同时配置到两处：① Gemini 设置里的「自定义指令」（Custom Instructions / Saved info）；② 在任意对话中让 Gemini 将它记入「全局记忆」（Global Memory）。正文故意压到最短，不干扰正常任务执行。
 
 > **重要**：Web UI 的「协议指令」页和 `gwk prompt` 会**按当前已启用的真实能力自动裁剪**。只有当你真的开启并配置了对应处理端时，才应该把相应那一行放进指令里——尤其没配 `supervision.manager` 或 `supervision.notify` 时**不要放 `HELP`**，以免模型发出求助后干等停工。
 
