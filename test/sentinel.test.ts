@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCustomInstructions, buildGlobalMemoryPrompt, hasActiveHelpHandler, parseSentinels } from "../src/shared/sentinel.js";
+import {
+  buildCustomInstructionEntries,
+  buildCustomInstructions,
+  buildGlobalMemoryPrompt,
+  hasActiveHelpHandler,
+  parseSentinels,
+} from "../src/shared/sentinel.js";
 
 test("parseSentinels: recognizes standalone CONTINUE, DISK_CLEANUP, DRIVE_WRITE, and HELP", () => {
   const input = [
@@ -78,4 +84,16 @@ test("buildCustomInstructions: omits HELP and DRIVE_WRITE unless handlers are en
   assert.ok(mem.includes("全局记忆"));
   assert.ok(mem.includes("<<<GW_REQ:CONTINUE>>>"));
   assert.equal(mem.includes("HELP"), false);
+
+  const entries = buildCustomInstructionEntries({
+    lang: "zh",
+    continueEnabled: true,
+    diskCleanupEnabled: true,
+    driveWriteEnabled: true,
+    helpEnabled: false,
+    driveBusFolder: ".custom-bus",
+  });
+  assert.deepEqual(entries.map((e) => e.kind), ["CONTINUE", "DISK_CLEANUP", "DRIVE_WRITE"]);
+  assert.ok(entries[2].text.includes(".custom-bus"));
+  assert.equal(entries.some((e) => e.text.includes("监听此对话") || e.text.includes("写保护拦截")), false);
 });

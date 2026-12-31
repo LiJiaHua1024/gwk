@@ -175,6 +175,7 @@ async function main(): Promise<void> {
         diskCleanupEnabled: cfg.modules["sandbox.diskCleanup"] === true,
         driveWriteEnabled: cfg.modules["sandbox.driveBusGrant"] === true,
         helpEnabled: hasActiveHelpHandler(cfg),
+        driveBusFolder: cfg.driveBusFolder,
       };
       console.log(args.includes("--memory") ? buildGlobalMemoryPrompt(opts) : buildCustomInstructions(opts));
       return;

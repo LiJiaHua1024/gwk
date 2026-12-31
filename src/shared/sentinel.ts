@@ -82,6 +82,12 @@ export interface CustomInstructionOptions {
   diskCleanupEnabled?: boolean;
   driveWriteEnabled?: boolean;
   helpEnabled?: boolean;
+  driveBusFolder?: string;
+}
+
+export interface CustomInstructionEntry {
+  kind: "CONTINUE" | "DISK_CLEANUP" | "DRIVE_WRITE" | "HELP";
+  text: string;
 }
 
 export function hasActiveHelpHandler(config: {
@@ -94,46 +100,81 @@ export function hasActiveHelpHandler(config: {
   return managerReady || notifyReady;
 }
 
-export function buildCustomInstructions(opts: CustomInstructionOptions = {}): string {
+export function buildCustomInstructionEntries(opts: CustomInstructionOptions = {}): CustomInstructionEntry[] {
   const lang = opts.lang === "en" ? "en" : "zh";
   const includeContinue = opts.continueEnabled !== false;
   const includeDisk = opts.diskCleanupEnabled !== false;
   const includeDrive = opts.driveWriteEnabled === true;
   const includeHelp = opts.helpEnabled === true;
+  const folder = (opts.driveBusFolder || ".gw-repl-bus").trim() || ".gw-repl-bus";
 
-  const lines: string[] = [];
+  const entries: CustomInstructionEntry[] = [];
   if (lang === "zh") {
-    if (includeContinue) lines.push("<<<GW_REQ:CONTINUE>>> — 撞到步数/轮次上限或中途暂停，需要回复“继续”才能接着执行。");
-    if (includeDisk) lines.push("<<<GW_REQ:DISK_CLEANUP>>> — 云端沙箱磁盘已满且命令无法自清，需要从设置页重置远程代码执行数据。");
-    if (includeDrive) lines.push("<<<GW_REQ:DRIVE_WRITE>>> — Google Drive 总线写入被平台写保护拦截（如 Blocked unrequested Workspace write），需要我显式授权写入本地通信总线目录。");
-    if (includeHelp) lines.push("<<<GW_REQ:HELP: 一句话原因>>> — 遇到你无法自行解决的阻塞（如授权/重置后仍异常、需要人工判断或本地介入）。");
-    if (!lines.length) return "";
-    return [
-      "我本地有 gwk 守护程序监听此对话：代码块和引用块外只要出现下列标记就会立刻触发对应动作，只在确实需要时于回复末尾输出，正常讨论时不要写出：",
-      ...lines,
-      "正常汇报最终结果、或正在等待异步子智能体完成时，不要输出以上标记。",
-    ].join("\n");
+    if (includeContinue) {
+      entries.push({
+        kind: "CONTINUE",
+        text: "仅在任务尚未完成、需要用户回复“继续”后才能推进时，在回复末尾输出 <<<GW_REQ:CONTINUE>>>；汇报最终结果或等待后台任务时，直接说明进展，不输出该标记。",
+      });
+    }
+    if (includeDisk) {
+      entries.push({
+        kind: "DISK_CLEANUP",
+        text: "工作空间磁盘空间不足且无法自行清理、需要用户在设置中清理临时数据时，在回复末尾单独一行输出 <<<GW_REQ:DISK_CLEANUP>>>。",
+      });
+    }
+    if (includeDrive) {
+      entries.push({
+        kind: "DRIVE_WRITE",
+        text: `需要在 Google Drive 的 ${folder} 目录创建或修改文件、并需要用户明确同意时，在回复末尾单独一行输出 <<<GW_REQ:DRIVE_WRITE>>>。`,
+      });
+    }
+    if (includeHelp) {
+      entries.push({
+        kind: "HELP",
+        text: "遇到无法自行解决的阻塞、需要用户介入处理时，在回复末尾单独一行输出 <<<GW_REQ:HELP: 一句话原因>>>。",
+      });
+    }
+    return entries;
   }
 
-  if (includeContinue) lines.push('<<<GW_REQ:CONTINUE>>> — you hit a step/turn limit or paused mid-task and need a "continue" reply to proceed.');
-  if (includeDisk) lines.push("<<<GW_REQ:DISK_CLEANUP>>> — the remote sandbox disk is full and commands cannot clear it, so remote code execution data must be reset.");
-  if (includeDrive) lines.push("<<<GW_REQ:DRIVE_WRITE>>> — Google Drive bus writes are blocked by platform write protection (e.g., Blocked unrequested Workspace write) and you need explicit authorization to write to the local bus folder.");
-  if (includeHelp) lines.push("<<<GW_REQ:HELP: one-line reason>>> — you hit a blocker you cannot resolve yourself and need human or manager intervention.");
-  if (!lines.length) return "";
-  return [
-    "A local gwk watcher monitors this chat: any marker below appearing outside code blocks or blockquotes triggers its action immediately, so emit it at the end of your reply only when actually needed:",
-    ...lines,
-    "Do not emit these markers on final reports or while waiting for background subagents.",
-  ].join("\n");
+  if (includeContinue) {
+    entries.push({
+      kind: "CONTINUE",
+      text: 'Output <<<GW_REQ:CONTINUE>>> at the end of the reply only when a task is incomplete and requires a "continue" reply to proceed; when presenting a final report or waiting on background tasks, state progress directly without this marker.',
+    });
+  }
+  if (includeDisk) {
+    entries.push({
+      kind: "DISK_CLEANUP",
+      text: "When workspace disk space is insufficient, cannot be cleared directly, and temporary data must be cleared in settings, output <<<GW_REQ:DISK_CLEANUP>>> on its own line at the end of the reply.",
+    });
+  }
+  if (includeDrive) {
+    entries.push({
+      kind: "DRIVE_WRITE",
+      text: `When a task needs to create or modify files in the Google Drive ${folder} folder and requires explicit user consent, output <<<GW_REQ:DRIVE_WRITE>>> on its own line at the end of the reply.`,
+    });
+  }
+  if (includeHelp) {
+    entries.push({
+      kind: "HELP",
+      text: "When blocked by an issue that cannot be resolved independently and requires user intervention, output <<<GW_REQ:HELP: one-line reason>>> on its own line at the end of the reply.",
+    });
+  }
+  return entries;
+}
+
+export function buildCustomInstructions(opts: CustomInstructionOptions = {}): string {
+  return buildCustomInstructionEntries(opts).map((e) => e.text).join("\n");
 }
 
 export function buildGlobalMemoryPrompt(opts: CustomInstructionOptions = {}): string {
   const rules = buildCustomInstructions(opts);
   if (!rules) return "";
   if (opts.lang === "en") {
-    return `Please save the following gwk protocol rules verbatim to your global memory and follow them in future tasks:\n\n${rules}`;
+    return `Save each rule below to global memory and apply it under the stated condition in future tasks:\n\n${rules}`;
   }
-  return `请把下面这段 gwk 协议规则写入你的全局记忆，后续任务中按规则使用：\n\n${rules}`;
+  return `请将以下规则逐条写入全局记忆，并在后续任务中按对应条件使用：\n\n${rules}`;
 }
 
 // Default minimal standalone snippets omit DRIVE_WRITE and HELP unless their handlers are explicitly configured.

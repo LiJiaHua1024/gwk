@@ -229,7 +229,10 @@ export function App() {
           )}
 
           {page === "protocols" && (
-            <ProtocolsView configVersion={JSON.stringify(snapshot?.config.modules || {}) + JSON.stringify(snapshot?.config.supervision || {})} notify={notify} />
+            <ProtocolsView
+              configVersion={JSON.stringify(snapshot?.config.modules || {}) + JSON.stringify(snapshot?.config.supervision || {}) + (snapshot?.config.driveBusFolder || "")}
+              notify={notify}
+            />
           )}
 
           {page === "audit" && snapshot && <AuditView initialItems={snapshot.recentAudit} notify={notify} />}

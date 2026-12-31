@@ -80,7 +80,7 @@ node dist/cli/main.js tui
 
 在 Web 界面“协议指令”页（或运行 `gwk prompt zh` / `gwk prompt en`）复制对应内容，并配置到两处：
 
-1. Gemini 设置 → 个性化智能服务 → 给 Gemini 的指令 → 添加。
+1. Gemini 设置 → 个性化智能服务 → 给 Gemini 的指令 → 逐条添加（防止平台将多行规则压缩成一句导致丢失对应条件）。
 2. 切换到“全局记忆”选项，复制整段发给 Gemini Work，由它写入全局记忆。
 
 生成内容会按当前配置自动裁剪：默认只含续跑与清盘；开启 Drive 写授权后增加对应标记；启用并配置通知或 Manager 后增加求助标记，避免发出无人接应的请求。详见 [docs/custom-instructions.md](docs/custom-instructions.md)。
