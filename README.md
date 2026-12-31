@@ -1,37 +1,37 @@
-# gwk — Gemini Work Keeper
+# gwk
 
-模块化的 **Gemini Work** 守护与辅助工具。通过 Chrome DevTools Protocol（CDP）接管浏览器标签页，提供全量可插拔的生存自愈、会话发现与内存回收、自动批准、哨兵符号自动续跑、可选有监督 AI 分类，以及 **Google Material Design 3 Web UI** 与 **SSH 友好的 TUI**。
+一个给 Gemini Work 用的本地守护与辅助工具。通过 Chrome DevTools Protocol 接管浏览器标签页，替你处理权限批准、卡死恢复、长任务续跑、会话管理和内存控制，并自带 Web 界面和终端界面。
 
-## 解决了哪些真实痛点
+## 为什么要做这个
 
-重度或隔夜跑 Gemini Work 时，网页端本身有一堆让人崩溃的摩擦。`gwk` 的每一项能力都来自真实踩坑：
+长期重度跑 Gemini Work（尤其是挂着过夜）时，网页端有不少让人头疼的问题，目前也没找到趁手的现成工具：
 
-| 真实痛点 | `gwk` 的解法 |
-| --- | --- |
-| **每步都要手点 Allow**，离开几分钟就停在权限弹窗 | `approval.autoAllow` 优先点「在此对话中允许 / Allow for this chat」，兜底单按钮 Allow，永不点「不允许」，兼容虚拟滚动隐藏的激活按钮 |
-| **死流 / 假忙 / 空壳 / 弹窗挡死**，看到的根本不是真实状态 | 集合网络层死流重载、忙无变化重载（保留 `<crust-task>` 长步骤豁免）、无输入框空壳重载、渲染卡死重载、视图阻断重载、漂移回跳、后台保活与「休息一下」自动关闭 |
-| **撞 120 步上限或遇到「Gemini 目前无法回答。请稍后重试。」**，睡一觉起来全停了 | 零 LLM 识别 `<<<GW_REQ:CONTINUE>>>`（代码块/引用块外出现即命中，宁宽勿漏）+ 内联报错规则自动发精确「继续」；按回合实例键去重（同一句话撞 10 次也续 10 次），带焦点租约与 SQLite 回执对账防双发与死循环 |
-| **云端沙箱磁盘写满**，连 `rm` 都起不来彻底卡死 | 优先响应 `<<<GW_REQ:DISK_CLEANUP>>>`，兜底匹配满盘报错，冷却与行级安全校验后自动从 `/gemini-spark` 重置远程代码执行数据 |
-| **Drive 写保护拦截（`Blocked unrequested Workspace write`）**，导致退回外部 RPC 狂弹 Allow | 可选 `sandbox.driveBusGrant` 发送本地固定授权模板到总线目录（绝不回显模型文本）；有监督模式下短时间高频 Allow（`HIGH_ALLOW_RATE`）会提醒 Manager 主动排查 |
-| **开新会话就得手动贴链接，多开重复标签把内存卡进 Swap** | 侧边栏自动发现新会话并默认套用全局配置；单权威标签表严禁同会话多开；区分置顶区与最近区，仅对带 `progress_activity` 运行图标（或手动设为 Pin-Watch）的置顶会话开标签，按 `maxOpenTabs` 与内存预算回收空闲旧标签 |
-| **新版隐藏了「对话 / 任务」切换**，网络差时甚至会渲染错模式 | 结合被动 DOM 信号与空闲态只读 `probeModelMenu()`（3 项无「自动」无思考强度 → 任务；含「自动」/思考强度 → 对话；菜单未加载 → `unknown`），并支持单会话手动覆盖 |
-| **只能靠 SSH 调零散脚本或外层看守补丁**，改一个开关都费劲 | 19 个模块全部独立可插拔、全局默认 + 单会话覆盖实时热生效；默认纯无监督（零 LLM），有监督按需开启（无需强行预设 `goal`），同时提供 Material Design 3 Web UI、实时截图、DOM 诊断探针与 Ink TUI |
+- 每步敏感操作都要手动点允许，离开一会任务就停在权限确认上。
+- 网络抖动或断流后，页面常常还假装在运行，或者直接刷成没有输入框的空壳、弹出休息提醒挡住界面，让人误判真实状态。
+- 长任务撞到步数上限，或者遇到“Gemini 目前无法回答。请稍后重试。”之类的临时报错，睡一觉起来就停在原地了。
+- 云端沙箱磁盘写满后，连清理命令都执行不了，只能去设置页重置。
+- 使用本地 Google Drive 总线时，容易被平台写保护拦截，被迫退回频繁触发弹窗的外部通道。
+- 每开一个新会话都要手动把链接交给脚本太麻烦；多开或重复打开标签页又很容易把内存吃满。
+- 新版把对话和任务的切换藏进了设置和模型菜单，网络不好时还可能显示错状态。
 
-## 特性
+gwk 就是把这些踩过的坑集中收进一个工具里，所有功能都拆成可单独开关的模块。
 
-- **19 个独立可插拔模块**：每一个功能（包括死流检测、空壳页重载、渲染卡死恢复、视图阻断重载、标签漂移回跳、重复标签去重、休息提醒关闭、自动发现、内存回收、自动批准、方案选择卡、哨兵续跑、报错规则续跑、沙箱清盘、Drive 总线写授权、AI 四分类、Manager 升级、外部通知）都可以全局或单会话独立开关并热生效。
-- **彻底拆分无监督与有监督**：
-  - **无监督（默认，零 LLM）**：纯确定性本地逻辑。优先识别 Gemini 主动输出的 `<<<GW_REQ:CONTINUE>>>` / `<<<GW_REQ:DISK_CLEANUP>>>` / `<<<GW_REQ:DRIVE_WRITE>>>` / `<<<GW_REQ:HELP: 原因>>>`，以及已知内联报错（内置已覆盖 **`Gemini 目前无法回答。请稍后重试。`**）。`sandbox.driveBusGrant` 默认关闭，开启后仅发送本地固定授权模板到配置的总线目录（如 `.gw-repl-bus`），绝不回显模型文本。
-  - **有监督（按需启用 AI / 人工）**：无需强行预填 `goal`。无工具四分类器直接判断 `NEEDS_CONTINUE` / `DONE_REPORT` / `WAITING_ASYNC` / `NEEDS_HELP`；遇到无法自解的阻塞、Drive 写保护或短时间高频 Allow（`HIGH_ALLOW_RATE`）才唤醒 Manager 灵活协助，参见 [docs/manager-guide.md](docs/manager-guide.md)。
-- **防爆内存与单权威标签表**：分区识别侧边栏置顶与最近区，硬性限制 `maxOpenTabs`，严禁同一会话多开标签页，支持对重点置顶会话设置 **Pin-Watch**（常驻监控）与低频轮询探活。
-- **可靠发送不变量**：基于 `jslog` 回合 ID / DOM 位置而非纯文本哈希去重（同一句话撞 10 次上限也续 10 次）；全局序列化焦点租约避免多标签页互相抢前台；发送前先落盘 SQLite journal，`uncertain` 终态停止自动重试防止死循环。
-- **Material Design 3 Web UI + Ink TUI + 薄 CLI**：单一守护进程托管 HTTP/SSE API 与 Web UI，内置浅色/深色主题、实时截图、DOM 诊断探针与哨兵解析在线自测。
+## 主要功能
 
-## 快速开始与使用指南
+- 自动批准权限请求，优先选择当前对话内长期允许，不会误点拒绝，也不会因为虚拟滚动漏掉按钮。
+- 自动检测死流、假忙、空壳页、渲染卡死、视图受阻和标签页漂移，在安全次数和冷却时间范围内刷新恢复；对不需要刷新的计算机使用长步骤任务会跳过死流重载。
+- 通过约定的短标记和内置报错规则自动发送“继续”。标记匹配故意做了宽容处理，只要不在代码块和引用块里出现就会触发，避免因为多了一个句号或列表符号而停一整夜。每条回复按实例去重，同一句话触发多次也不会漏掉。
+- 支持在沙箱磁盘写满时自动重置远程执行数据，也支持在开启对应开关后，用本地固定的授权模板回应 Google Drive 写保护拦截。
+- 自动从侧边栏发现新会话，同一会话只保留一个标签页；能区分置顶和最近会话，只打开真正正在运行的置顶会话，并按标签页数量和内存阈值回收空闲旧页面。
+- 可以结合页面状态和模型菜单区分对话与任务，不确定时保持未知，也支持手动覆盖。
+- 提供无监督和有监督两种用法。默认是纯本地无监督模式，不调用任何额外大模型。需要更灵活的介入时，可以开启可选的四分类模型或外部 Manager，在遇到求助、写保护拦截或短时间内频繁弹窗时主动提醒并协助处理。
+- 提供浅色和深色主题的 Web 界面，也提供适合 SSH 使用的终端界面，开关和配置修改后即时生效。
 
-需要 **Node.js ≥ 24**（使用内置 `node:sqlite` 与原生 `WebSocket`，零原生编译依赖）和 Chrome / Chromium / Edge。
+## 快速开始
 
-### 1. 启动守护进程与控制台
+需要 Node.js 24 或更高版本，以及 Chrome、Chromium 或 Edge。
+
+### 安装与启动
 
 ```bash
 npm install
@@ -39,55 +39,54 @@ npm run build
 node dist/cli/main.js start
 ```
 
-打开 `http://127.0.0.1:19222` 使用 Material Design 3 Web UI（首次需在弹出的专用浏览器窗口登录 Google），或在 SSH 终端里运行：
+启动后在浏览器打开 `http://127.0.0.1:19222` 即可进入 Web 界面。第一次使用会在弹出的专用浏览器窗口打开 Gemini，登录一次 Google 账号即可。
+
+如果已经在终端里通过 SSH 操作，可以改用终端界面：
 
 ```bash
 node dist/cli/main.js tui
 ```
 
-若已有开启调试端口的浏览器，加上 `--no-launch --port 9222` 直接附着即可。
+已有带调试端口的浏览器时，加上 `--no-launch --port 9222` 直接附着。
 
-### 2. 配置 Gemini 的「自定义指令」和「全局记忆」（强烈建议同时做）
+### 配置 Gemini 的自定义指令和全局记忆
 
-为了让 Gemini Work 在撞到步数上限或沙箱满盘时主动发出确定性标记，请把 `gwk prompt zh`（或 `en`，也可直接在 Web UI「协议指令」页一键复制）输出的短文本**同时配置到两处**：
+为了让 Gemini Work 在撞到上限或遇到阻塞时主动发出标记，建议把 `gwk prompt zh`（或 `gwk prompt en`）输出的短文本同时配置到两处：
 
-1. **自定义指令（Custom Instructions / Saved info）**：打开 Gemini 设置 → 将短文本粘贴保存，对新开会话默认生效。
-2. **全局记忆（Global Memory）**：在任意一次对话里让 Gemini 把这段约定记入全局记忆（例如发送：“请把下面这段 gwk 协议记入你的全局记忆，后续对话中仅在确实需要对应动作时输出标记：……”），避免任务模式或上下文压缩时丢失约定。
+1. 打开 Gemini 设置，粘贴到自定义指令里保存。
+2. 在任意对话中发给 Gemini，请它把这段约定记入全局记忆，避免任务模式或上下文压缩后忘记。
 
-> **按需裁剪**：`gwk prompt` 与 Web UI「协议指令」页会自动根据你当前的配置生成最小集合——默认只包含 `CONTINUE` 和 `DISK_CLEANUP`；只有启用 `sandbox.driveBusGrant` 时才会出现 `DRIVE_WRITE`；只有启用并配置了 `supervision.manager` 或 `supervision.notify` 时才会出现 `HELP`，防止模型发出无人接应的求助后停工干等。详见 [docs/custom-instructions.md](docs/custom-instructions.md)。
+Web 界面的“协议指令”页也可以一键复制。生成的文本会根据你当前启用的功能自动增减内容：默认只包含续跑和清盘；启用 Drive 写授权后才会加上对应标记；启用并配置了通知或 Manager 后才会加上求助标记，避免模型发了求助却没人接应而停在原地。完整说明见 [docs/custom-instructions.md](docs/custom-instructions.md)。
 
-### 3. 选择运行模式（无监督 vs 有监督）
+### 选择无监督或有监督
 
-- **无监督（默认，零 LLM）**：开箱即用。自动发现新会话与运行中的置顶会话、控制标签页上限与内存、自愈死流/空壳/卡死、自动点 `Allow`、响应 `CONTINUE` / `DISK_CLEANUP` 标记及已知内联报错。
-- **有监督（按需开启）**：在 Web UI「模块配置」或 TUI `[2] 模块` / `[4] 模型与服务` 中配置 OpenAI 兼容接口、`notify` 或 `managerCommand` 后开启对应模块。无工具四分类器不要求预填 `goal`；Manager 接入指南与提示词模板见 [docs/manager-guide.md](docs/manager-guide.md)。
-- **可选 Drive 总线写授权（`sandbox.driveBusGrant`）**：若你配合本地总线工具（如独立的 `gw-repl`）使用 Google Drive 通信目录且遇到 `Blocked unrequested Workspace write`，可开启该模块并在 Web UI / TUI / `config.json` 中自定义你的 `driveBusFolder`（默认示例为 `.gw-repl-bus`）与固定授权文案模板 `driveBusGrantText`。
+默认打开就是无监督模式，不依赖外部模型 API，只靠本地规则和约定标记完成保活、批准、续跑和清盘。
 
-### 4. 常用命令
+如果希望在遇到未预料到的情况时有 AI 或 Manager 兜底，可以在 Web 界面的“模块配置”页，或者终端界面的设置页里填入 OpenAI 兼容接口地址、模型名、通知命令或 Manager 命令，再打开相应开关。接入说明和提示词模板见 [docs/manager-guide.md](docs/manager-guide.md)。
+
+如果你配合独立的本地工具使用 Google Drive 通信目录（例如 `.gw-repl-bus`），并且希望自动解除写保护提示，可以打开 Drive 总线写授权开关，在配置中填写自己的目录名和固定授权文案。
+
+## 常用命令
 
 ```bash
 gwk start [--port 9222] [--api-port 19222] [--headless] [--no-launch]
 gwk status
 gwk tui
-gwk module                                # 查看所有模块开关
-gwk module approval.choiceCard on         # 热开关模块
+gwk module
+gwk module approval.choiceCard on
 gwk conv <id> pause|resume|pin|unpin|reload|send "继续"
-gwk prompt zh                             # 输出与当前配置匹配的中文短协议
-gwk prompt en                             # 输出英文短协议
-gwk cleanup-disk --dry                    # 安全定位沙箱清盘按钮
-gwk doctor                                # 环境自检
+gwk prompt zh
+gwk prompt en
+gwk cleanup-disk --dry
+gwk doctor
 ```
-
-## 匹配策略说明
-
-- **`<<<GW_REQ:CONTINUE>>>`**：风险不对称设计（误发一次「继续」代价极小，漏发一整夜代价很大），在代码块（` ``` ` / `~~~`）与引用块（`>`）之外的任意位置出现即触发；每回合最多发送一次。
-- **`DISK_CLEANUP` / `DRIVE_WRITE` / `HELP`**：副作用更大，要求独立成行（允许可选列表符 `-`/`*`/`•`、末尾句号/感叹号与中英文冒号），忽略代码块、引用块、反引号与句中讨论。
 
 ## 测试
 
 ```bash
 npm run typecheck
-npm test          # 单元测试（哨兵、发现与去重、健康重载、续跑、四分类监督、SQLite）
-npm run test:all  # 含真 Chromium headless + 本地 mock 页端到端测试
+npm test
+npm run test:all
 ```
 
 ## 许可
