@@ -2,6 +2,14 @@
 
 Gemini Work 的本地守护与辅助工具。通过 Chrome DevTools Protocol 接管浏览器标签页，处理权限批准、异常恢复、长任务续跑与会话调度，并提供 Web 界面和终端界面。
 
+## 界面预览
+
+![gwk 会话总览（浅色）](docs/assets/overview-light.png)
+
+![gwk 会话总览（深色）](docs/assets/overview-dark.png)
+
+![gwk 模块配置](docs/assets/modules-light.png)
+
 ## 背景
 
 长时间使用 Gemini Work 网页端时，常遇到以下问题：
