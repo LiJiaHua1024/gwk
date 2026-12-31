@@ -84,6 +84,7 @@ interface TabActor {
   skeletonSinceMs: number;
   viewBlockedReason: string | null;
   viewBlockedSinceMs: number;
+  staleMismatchSinceMs?: number;
   lastWakeKickAt?: number;
   wakeAttempts?: number;
   everSawTask?: boolean;
@@ -1169,6 +1170,30 @@ export class GwkEngine extends EventEmitter {
       actor.wakeAttempts = 0;
     }
 
+    // Detect stale conversation panes using the tab's OWN sidebar row (never another tab's cached sidebar).
+    let sidebarSelfRunning: boolean | null = null;
+    let sidebarSelfFlagged: boolean | null = null;
+    if (idCheck.ok && snap.domSilentMs >= 55_000 && actor.netOpen.size === 0) {
+      const selfRow = await actor.session
+        .eval<{ running: boolean; needsAction: boolean } | null>(
+          `(() => { const sb = window.__gwkAgent && window.__gwkAgent.sidebar ? window.__gwkAgent.sidebar() : null; const row = sb && sb.items ? sb.items.find((x) => x.id === ${JSON.stringify(convId)}) : null; return row ? { running: !!row.running, needsAction: !!row.needsAction } : null; })()`,
+          4000,
+        )
+        .catch(() => null);
+      if (selfRow) {
+        sidebarSelfRunning = selfRow.running;
+        sidebarSelfFlagged = selfRow.needsAction;
+      }
+    }
+    const hasStaleMismatch =
+      idCheck.ok &&
+      ((snap.busy && sidebarSelfRunning === false) || (sidebarSelfFlagged === true && snap.pending === 0));
+    if (hasStaleMismatch) {
+      if (!actor.staleMismatchSinceMs) actor.staleMismatchSinceMs = nowMs;
+    } else {
+      actor.staleMismatchSinceMs = 0;
+    }
+
     // Evaluate health self-healing reloads (NEVER gated behind supervision!).
     const recentReloads = this.store.getReloadTimestamps(convId, nowMs - 3600_000);
     const detectedMode: ConversationMode = snap.mode !== "unknown" ? snap.mode : (actor.probedMode?.mode ?? "unknown");
@@ -1196,6 +1221,10 @@ export class GwkEngine extends EventEmitter {
       viewBlockedReason: actor.viewBlockedReason,
       viewBlockedSinceMs: actor.viewBlockedSinceMs,
       responses: snap.responseCount,
+      pendingAllows: snap.pending,
+      sidebarSelfRunning,
+      sidebarSelfFlagged,
+      staleMismatchSinceMs: actor.staleMismatchSinceMs,
       recentReloadTs: recentReloads,
     });
     if (reloadDecision.shouldReload && reloadDecision.reason) {
@@ -1741,6 +1770,7 @@ export class GwkEngine extends EventEmitter {
     actor.netArmed = false;
     actor.skeletonSinceMs = 0;
     actor.viewBlockedSinceMs = 0;
+    actor.staleMismatchSinceMs = 0;
     actor.lastWakeKickAt = 0;
     actor.wakeAttempts = 0;
     this.audit({ convId, category: "health", action: "tab.reload", outcome: "ok", summary: `已自动刷新标签页（原因：${reason}）` });

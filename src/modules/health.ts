@@ -23,6 +23,10 @@ export interface HealthInput {
   viewBlockedReason: string | null;
   viewBlockedSinceMs: number;
   responses?: number;
+  pendingAllows?: number;
+  sidebarSelfRunning?: boolean | null;
+  sidebarSelfFlagged?: boolean | null;
+  staleMismatchSinceMs?: number;
   recentReloadTs: number[];
 }
 
@@ -103,6 +107,22 @@ export function evaluateHealthReload(input: HealthInput): ReloadDecision {
     const g = gate();
     if (!g.allowed) return { shouldReload: false, reason: g.reason || null, budgetExhausted: g.reason === "reload-budget-exhausted" };
     return { shouldReload: true, reason: `view-blocked:${input.viewBlockedReason}` };
+  }
+
+  // Catch stale Gemini client views (including task tabs) where the tab's own sidebar reports
+  // the turn ended or awaits action while the conversation pane stays frozen.
+  if (enabled["health.viewBlockedReload"] && !input.viewBlockedReason && (input.staleMismatchSinceMs ?? 0) > 0 && input.openStreams === 0) {
+    const mismatchMs = nowMs - (input.staleMismatchSinceMs ?? 0);
+    if (input.busy && input.sidebarSelfRunning === false && input.domSilentMs >= 120_000 && mismatchMs >= 120_000) {
+      const g = gate();
+      if (!g.allowed) return { shouldReload: false, reason: g.reason || null, budgetExhausted: g.reason === "reload-budget-exhausted" };
+      return { shouldReload: true, reason: "stale-busy" };
+    }
+    if (input.sidebarSelfFlagged === true && (input.pendingAllows ?? 0) === 0 && input.domSilentMs >= 60_000 && mismatchMs >= 60_000) {
+      const g = gate();
+      if (!g.allowed) return { shouldReload: false, reason: g.reason || null, budgetExhausted: g.reason === "reload-budget-exhausted" };
+      return { shouldReload: true, reason: "stale-flag" };
+    }
   }
 
   // Computer-use / task pages run long cloud actions with zero open stream requests,

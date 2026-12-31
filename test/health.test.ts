@@ -95,6 +95,38 @@ test("shouldWakeViewBlocked: wakes stalled shell states with exponential backoff
   );
 });
 
+test("evaluateHealthReload: stale-busy and stale-flag reload frozen task views", () => {
+  const staleBusy = {
+    ...baseInput(),
+    busy: true,
+    taskMode: true,
+    responses: 2,
+    openStreams: 0,
+    domSilentMs: 130_000,
+    sidebarSelfRunning: false,
+    staleMismatchSinceMs: 10 * 60_000 - 130_000,
+  };
+  assert.deepEqual(evaluateHealthReload(staleBusy), { shouldReload: true, reason: "stale-busy" });
+  assert.equal(evaluateHealthReload({ ...staleBusy, sidebarSelfRunning: true }).shouldReload, false);
+  assert.equal(evaluateHealthReload({ ...staleBusy, sidebarSelfRunning: null }).shouldReload, false);
+  assert.equal(evaluateHealthReload({ ...staleBusy, openStreams: 1 }).shouldReload, false);
+  assert.equal(evaluateHealthReload({ ...staleBusy, domSilentMs: 60_000 }).shouldReload, false);
+
+  const staleFlag = {
+    ...baseInput(),
+    busy: false,
+    taskMode: true,
+    responses: 2,
+    openStreams: 0,
+    domSilentMs: 70_000,
+    pendingAllows: 0,
+    sidebarSelfFlagged: true,
+    staleMismatchSinceMs: 10 * 60_000 - 70_000,
+  };
+  assert.deepEqual(evaluateHealthReload(staleFlag), { shouldReload: true, reason: "stale-flag" });
+  assert.equal(evaluateHealthReload({ ...staleFlag, pendingAllows: 1 }).shouldReload, false);
+});
+
 test("evaluateHealthReload: view-blocked reload skips actively busy tabs", () => {
   const busyBlocked = {
     ...baseInput(),
