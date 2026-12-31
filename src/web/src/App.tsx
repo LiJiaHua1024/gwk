@@ -6,12 +6,14 @@ import {
   FileCode2,
   LayoutDashboard,
   Moon,
+  RefreshCw,
   ScrollText,
   SlidersHorizontal,
   Stethoscope,
   Sun,
 } from "lucide-react";
-import { useDaemonStream, type NotifyKind } from "./api";
+import { apiRequest, useDaemonStream, type NotifyKind } from "./api";
+import type { UpdateStatus } from "../../shared/types";
 import { OverviewView } from "./views/OverviewView";
 import { ConversationView } from "./views/ConversationView";
 import { ModulesView } from "./views/ModulesView";
@@ -47,6 +49,7 @@ export function App() {
   const initial = parseHash();
   const [page, setPage] = useState<Page>(initial.page);
   const [selectedConvId, setSelectedConvId] = useState<string | null>(initial.convId);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [toast, setToast] = useState<{ text: string; kind: NotifyKind } | null>(null);
   const toastTimer = useRef<number | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
@@ -92,6 +95,27 @@ export function App() {
 
   const selectedConv = snapshot?.conversations.find((c) => c.id === selectedConvId) || snapshot?.conversations[0] || null;
   const activeNav = page === "conversation" ? "overview" : page;
+  const update = snapshot?.update;
+  const isCheckingUpdate = checkingUpdate || update?.checking === true;
+
+  const handleCheckUpdate = async () => {
+    if (isCheckingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await apiRequest<UpdateStatus>("/api/update/check", { method: "POST" });
+      if (res.error) {
+        notify(`检查更新失败：${res.error}`, "error");
+      } else if (res.hasUpdate && res.latestVersion) {
+        notify(`发现新版本 v${res.latestVersion}`);
+      } else {
+        notify("当前已是最新版本");
+      }
+    } catch (e) {
+      notify(`检查更新失败：${String((e as Error)?.message || e)}`, "error");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   return (
     <div className="app-shell">
@@ -117,7 +141,30 @@ export function App() {
             <Activity size={14} />
             <span>{connected ? "已连接" : "重连中"}</span>
           </div>
-          <div>v{snapshot?.version ?? "0.1.0"}</div>
+          <div className="nav-version-row">
+            <span className="mono">v{snapshot?.version ?? "0.1.0"}</span>
+            <button
+              type="button"
+              className="nav-check-btn"
+              title={update?.checkedAt ? `检查更新（上次 ${new Date(update.checkedAt).toLocaleString()}）` : "检查更新"}
+              aria-label="检查更新"
+              disabled={isCheckingUpdate}
+              onClick={() => void handleCheckUpdate()}
+            >
+              <RefreshCw size={13} className={isCheckingUpdate ? "spin" : ""} />
+            </button>
+          </div>
+          {update?.hasUpdate && update.latestVersion && (
+            <a
+              className="nav-update-hint"
+              href={update.releaseUrl || "https://github.com/LiJiaHua1024/gwk"}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <span className="dot" style={{ width: 6, height: 6 }} />
+              <span>可更新 v{update.latestVersion}</span>
+            </a>
+          )}
         </div>
       </aside>
 

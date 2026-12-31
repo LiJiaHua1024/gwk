@@ -46,6 +46,7 @@ function printHelp(): void {
   gwk prompt [zh|en]      打印可复制到 Gemini 自定义指令/全局记忆的短协议
   gwk cleanup-disk [--dry]
       调用远程代码执行数据清理（建议先 --dry）
+  gwk check-update        立即检查是否有新版本
   gwk doctor              检查 Node、Chrome、CDP 与守护进程连通性`);
 }
 
@@ -185,6 +186,12 @@ async function main(): Promise<void> {
         method: "POST",
         body: JSON.stringify({ dry }),
       });
+      console.log(JSON.stringify(out, null, 2));
+      return;
+    }
+
+    case "check-update": {
+      const out = await apiJson(`${apiBase}/api/update/check`, { method: "POST" });
       console.log(JSON.stringify(out, null, 2));
       return;
     }

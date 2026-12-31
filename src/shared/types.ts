@@ -75,6 +75,23 @@ export interface SupervisionConfig {
   notifyWebhookUrl: string | null;
 }
 
+export interface UpdateConfig {
+  autoCheck: boolean;
+  intervalHours: number;
+  repo: string;
+}
+
+export interface UpdateStatus {
+  currentVersion: string;
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releaseUrl: string | null;
+  source: "release" | "package" | null;
+  checkedAt: number | null;
+  checking: boolean;
+  error: string | null;
+}
+
 export interface GwkConfig {
   cdpPort: number;
   autoLaunch: boolean;
@@ -91,6 +108,7 @@ export interface GwkConfig {
   errorPatterns: string[];
   diskPatterns: string[];
   supervision: SupervisionConfig;
+  update: UpdateConfig;
 }
 
 export type SentinelKind = "CONTINUE" | "DISK_CLEANUP" | "DRIVE_WRITE" | "HELP";
@@ -228,6 +246,7 @@ export interface DaemonSnapshot {
   maxOpenTabs: number;
   totalMemoryMb: number | null;
   lastDiscoveryAt: number | null;
+  update: UpdateStatus;
   config: GwkConfig;
   conversations: ConversationRuntime[];
   recentAudit: AuditEntry[];

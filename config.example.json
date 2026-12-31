@@ -70,5 +70,10 @@
     "managerCommand": null,
     "notifyCommand": null,
     "notifyWebhookUrl": null
+  },
+  "update": {
+    "autoCheck": true,
+    "intervalHours": 12,
+    "repo": "LiJiaHua1024/gwk"
   }
 }

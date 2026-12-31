@@ -54,6 +54,7 @@ export function ModulesView({
 }) {
   const [thresholds, setThresholds] = useState<GwkThresholds>({ ...snapshot.config.thresholds });
   const [supervision, setSupervision] = useState({ ...snapshot.config.supervision });
+  const [updateCfg, setUpdateCfg] = useState({ ...snapshot.config.update });
   const [continueText, setContinueText] = useState(snapshot.config.continueText);
   const [driveBusFolder, setDriveBusFolder] = useState(snapshot.config.driveBusFolder);
   const [driveBusGrantText, setDriveBusGrantText] = useState(snapshot.config.driveBusGrantText);
@@ -90,6 +91,7 @@ export function ModulesView({
           driveBusGrantText,
           errorPatterns: extraErrors.split("\n").map((s) => s.trim()).filter(Boolean),
           supervision,
+          update: updateCfg,
         }),
       });
       if (res.config) patchSnapshot((s) => ({ ...s, config: res.config! }));
@@ -204,6 +206,33 @@ export function ModulesView({
           <div className="field">
             <label>Manager 命令</label>
             <input className="input mono" value={supervision.managerCommand || ""} onChange={(e) => setSupervision((p) => ({ ...p, managerCommand: e.target.value || null }))} />
+          </div>
+          <div className="field">
+            <label>自动检查更新</label>
+            <div style={{ height: 38, display: "flex", alignItems: "center" }}>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={updateCfg.autoCheck}
+                aria-label="自动检查更新"
+                className={`md-switch ${updateCfg.autoCheck ? "on" : ""}`}
+                onClick={() => setUpdateCfg((p) => ({ ...p, autoCheck: !p.autoCheck }))}
+              />
+            </div>
+          </div>
+          <div className="field">
+            <label>检查更新间隔 (小时)</label>
+            <input
+              className="input mono"
+              type="number"
+              min={1}
+              value={Number.isFinite(updateCfg.intervalHours) ? updateCfg.intervalHours : 12}
+              onChange={(e) => setUpdateCfg((p) => ({ ...p, intervalHours: Math.max(1, Number(e.target.value) || 1) }))}
+            />
+          </div>
+          <div className="field">
+            <label>更新源仓库</label>
+            <input className="input mono" value={updateCfg.repo} onChange={(e) => setUpdateCfg((p) => ({ ...p, repo: e.target.value }))} />
           </div>
         </div>
       </section>

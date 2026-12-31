@@ -121,6 +121,12 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
       }
 
       if (pathname === "/api/snapshot" && method === "GET") return sendJson(res, 200, engine.getSnapshot());
+      if (pathname === "/api/update" && method === "GET") return sendJson(res, 200, engine.getUpdateStatus());
+      if (pathname === "/api/update/check" && method === "POST") {
+        const result = await engine.checkForUpdates({ manual: true });
+        pushSnapshotNow();
+        return sendJson(res, 200, result);
+      }
       if (pathname === "/api/modules" && method === "GET") return sendJson(res, 200, { modules: MODULE_DEFINITIONS });
       if (pathname === "/api/prompts" && method === "GET") {
         const cfg = engine.config;

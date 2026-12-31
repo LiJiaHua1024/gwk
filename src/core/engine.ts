@@ -8,6 +8,7 @@ import { FocusLease } from "../cdp/focus-lease.js";
 import { buildPageAgentScript } from "../cdp/page-agent.js";
 import { buildConvUrl, convIdFromUrl, defaultConfigPath, defaultDataDir, isValidConvId, loadConfig, mergeConfig, saveConfigAtomic } from "./config.js";
 import { matchDiskFull, matchDriveWriteBlocked, matchRetryableError } from "./error-patterns.js";
+import { checkForUpdates as runUpdateCheck, hydrateUpdateStatus, readPackageVersion, shouldAutoCheckUpdate } from "./update.js";
 import { GwkStore, type TurnRecord } from "../store/db.js";
 import { resolveEffectiveModules } from "../shared/modules.js";
 import { parseSentinels } from "../shared/sentinel.js";
@@ -25,6 +26,7 @@ import type {
   GwkConfig,
   ModuleId,
   SidebarItem,
+  UpdateStatus,
 } from "../shared/types.js";
 
 const STREAM_URL_RE = /StreamGenerate|processSession|batchexecute|\/_\/BardChatUi\/data\//i;
@@ -104,7 +106,7 @@ interface TabActor {
 }
 
 export class GwkEngine extends EventEmitter {
-  readonly version = "0.1.0";
+  readonly version = readPackageVersion();
   readonly dataDir: string;
   readonly configPath: string;
   readonly screenshotDir: string;
@@ -118,6 +120,10 @@ export class GwkEngine extends EventEmitter {
   private cdpConnected = false;
   private running = false;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private updateTimer: ReturnType<typeof setTimeout> | null = null;
+  private updateCheckPromise: Promise<UpdateStatus> | null = null;
+  private updateStatus: UpdateStatus;
+  private lastNotifiedVersion: string | null = null;
   private activeCycle: Promise<void> | null = null;
   private lastDiscoveryAt: number | null = null;
   private discoveryState: DiscoveryState;
@@ -147,6 +153,10 @@ export class GwkEngine extends EventEmitter {
     this.config = initialConfig ?? loadConfig(configPath);
     this.store = new GwkStore(dbPath);
     this.discoveryState = this.store.getKv<DiscoveryState>("discoveryState", emptyDiscoveryState());
+    this.updateStatus = hydrateUpdateStatus(this.store.getKv<Partial<UpdateStatus> | null>("updateStatus", null), this.version);
+    if (this.updateStatus.hasUpdate && this.updateStatus.latestVersion) {
+      this.lastNotifiedVersion = this.updateStatus.latestVersion;
+    }
     this.pageAgentScript = buildPageAgentScript(this.config.urlMatch);
   }
 
@@ -176,6 +186,7 @@ export class GwkEngine extends EventEmitter {
     }
     this.audit({ convId: null, category: "system", action: "daemon.start", outcome: "ok", summary: `gwk ${this.version} 已启动（API ${this.config.apiHost}:${this.config.apiPort}）` });
     this.scheduleLoop(50);
+    this.scheduleUpdateCheck(15_000);
   }
 
   async stop(): Promise<void> {
@@ -183,6 +194,10 @@ export class GwkEngine extends EventEmitter {
     if (this.pollTimer) {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
+    }
+    if (this.updateTimer) {
+      clearTimeout(this.updateTimer);
+      this.updateTimer = null;
     }
     if (this.activeCycle) {
       await Promise.race([this.activeCycle.catch(() => {}), sleep(5000)]);
@@ -210,8 +225,89 @@ export class GwkEngine extends EventEmitter {
     for (const actor of this.tabs.values()) {
       this.syncAgentFlags(actor).catch(() => {});
     }
+    if (patch.update !== undefined) {
+      this.scheduleUpdateCheck(15_000);
+    }
     this.emitState();
     return this.config;
+  }
+
+  getUpdateStatus(): UpdateStatus {
+    return this.updateStatus;
+  }
+
+  private scheduleUpdateCheck(initialMinDelayMs = 60_000): void {
+    if (this.updateTimer) {
+      clearTimeout(this.updateTimer);
+      this.updateTimer = null;
+    }
+    if (!this.running || !this.config.update.autoCheck) return;
+    const intervalMs = Math.max(1, this.config.update.intervalHours) * 3600_000;
+    const elapsed = this.updateStatus.checkedAt ? Date.now() - this.updateStatus.checkedAt : intervalMs;
+    const delayMs = elapsed >= intervalMs ? initialMinDelayMs : Math.max(initialMinDelayMs, intervalMs - elapsed);
+    this.updateTimer = setTimeout(() => {
+      this.updateTimer = null;
+      if (!this.running || !this.config.update.autoCheck) return;
+      if (shouldAutoCheckUpdate(this.config.update, this.updateStatus)) {
+        void this.checkForUpdates({ manual: false }).finally(() => this.scheduleUpdateCheck(intervalMs));
+      } else {
+        this.scheduleUpdateCheck(intervalMs);
+      }
+    }, Math.min(delayMs, 2_147_000_000));
+    this.updateTimer.unref?.();
+  }
+
+  async checkForUpdates({ manual = false }: { manual?: boolean } = {}): Promise<UpdateStatus> {
+    if (this.updateCheckPromise) return this.updateCheckPromise;
+    this.updateStatus = { ...this.updateStatus, checking: true, error: null };
+    this.emitState();
+    const job = (async () => {
+      const result = await runUpdateCheck({
+        currentVersion: this.version,
+        repo: this.config.update.repo,
+      });
+      if (result.error) {
+        this.updateStatus = {
+          ...this.updateStatus,
+          checking: false,
+          checkedAt: result.checkedAt,
+          error: result.error,
+        };
+      } else {
+        this.updateStatus = result;
+      }
+      this.store.setKv("updateStatus", this.updateStatus);
+      if (!result.error && result.hasUpdate && result.latestVersion && result.latestVersion !== this.lastNotifiedVersion) {
+        this.lastNotifiedVersion = result.latestVersion;
+        this.audit({
+          convId: null,
+          category: "system",
+          action: "update.available",
+          outcome: "info",
+          summary: `检测到新版本 v${result.latestVersion}`,
+        });
+      } else if (manual) {
+        this.audit({
+          convId: null,
+          category: "manual",
+          action: "update.check",
+          outcome: result.error ? "error" : "ok",
+          summary: result.error
+            ? `检查更新失败：${result.error}`
+            : result.hasUpdate && result.latestVersion
+            ? `发现新版本 v${result.latestVersion}`
+            : `当前已是最新版本 v${this.version}`,
+        });
+      }
+      this.emitState();
+      return this.updateStatus;
+    })();
+    this.updateCheckPromise = job;
+    try {
+      return await job;
+    } finally {
+      this.updateCheckPromise = null;
+    }
   }
 
   setGlobalModule(id: ModuleId, enabled: boolean): GwkConfig {
@@ -500,6 +596,7 @@ export class GwkEngine extends EventEmitter {
       maxOpenTabs: this.config.thresholds.maxOpenTabs,
       totalMemoryMb: hasMem ? Math.round(totalMem) : null,
       lastDiscoveryAt: this.lastDiscoveryAt,
+      update: this.updateStatus,
       config: this.config,
       conversations,
       recentAudit: this.store.listAudit({ limit: 80 }),

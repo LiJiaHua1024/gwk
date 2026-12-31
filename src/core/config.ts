@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { ALL_MODULE_IDS, DEFAULT_MODULES } from "../shared/modules.js";
-import type { GwkConfig, GwkThresholds, ModuleId, SupervisionConfig } from "../shared/types.js";
+import type { GwkConfig, GwkThresholds, ModuleId, SupervisionConfig, UpdateConfig } from "../shared/types.js";
+import { isValidRepoSlug } from "./update.js";
 
 export function defaultDataDir(): string {
   return process.env.GWK_HOME || path.join(os.homedir(), ".gwk");
@@ -54,6 +55,12 @@ export const DEFAULT_SUPERVISION: SupervisionConfig = {
   notifyWebhookUrl: null,
 };
 
+export const DEFAULT_UPDATE: UpdateConfig = {
+  autoCheck: true,
+  intervalHours: 12,
+  repo: "LiJiaHua1024/gwk",
+};
+
 export function defaultConfig(): GwkConfig {
   return {
     cdpPort: 9222,
@@ -71,6 +78,7 @@ export function defaultConfig(): GwkConfig {
     errorPatterns: [],
     diskPatterns: [],
     supervision: { ...DEFAULT_SUPERVISION },
+    update: { ...DEFAULT_UPDATE },
   };
 }
 
@@ -100,6 +108,15 @@ export function mergeConfig(base: GwkConfig, patch: Partial<GwkConfig>): GwkConf
   supervision.concurrency = Math.max(1, Math.floor(Number(supervision.concurrency) || DEFAULT_SUPERVISION.concurrency));
   supervision.retryWindowMin = Math.max(1, Number(supervision.retryWindowMin) || DEFAULT_SUPERVISION.retryWindowMin);
 
+  const update: UpdateConfig = {
+    ...DEFAULT_UPDATE,
+    ...base.update,
+    ...(patch.update || {}),
+  };
+  update.autoCheck = typeof update.autoCheck === "boolean" ? update.autoCheck : DEFAULT_UPDATE.autoCheck;
+  update.intervalHours = Math.max(1, Number(update.intervalHours) || DEFAULT_UPDATE.intervalHours);
+  update.repo = isValidRepoSlug(update.repo) ? update.repo.trim() : isValidRepoSlug(base.update?.repo) ? base.update.repo : DEFAULT_UPDATE.repo;
+
   return {
     cdpPort: Number.isFinite(Number(patch.cdpPort)) ? Number(patch.cdpPort) : base.cdpPort,
     autoLaunch: typeof patch.autoLaunch === "boolean" ? patch.autoLaunch : base.autoLaunch,
@@ -116,6 +133,7 @@ export function mergeConfig(base: GwkConfig, patch: Partial<GwkConfig>): GwkConf
     errorPatterns: Array.isArray(patch.errorPatterns) ? patch.errorPatterns.filter((x) => typeof x === "string") : base.errorPatterns,
     diskPatterns: Array.isArray(patch.diskPatterns) ? patch.diskPatterns.filter((x) => typeof x === "string") : base.diskPatterns,
     supervision,
+    update,
   };
 }
 
