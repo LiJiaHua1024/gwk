@@ -63,12 +63,7 @@ export function App() {
     <div className="app-shell">
       <aside className="nav-rail">
         <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-              <path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" />
-              <circle cx="12" cy="12" r="2.75" fill="currentColor" />
-            </svg>
-          </div>
+          <img src="/favicon.svg" alt="gwk" width={36} height={36} style={{ borderRadius: 10, display: "block", flexShrink: 0 }} />
           <div>
             <div className="brand-title">gwk</div>
           </div>

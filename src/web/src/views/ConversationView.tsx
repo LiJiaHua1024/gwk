@@ -159,10 +159,7 @@ export function ConversationView({
             const state = typeof ov === "boolean" ? (ov ? "on" : "off") : "default";
             return (
               <div key={m.id} className="module-row">
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 500 }}>{m.title}</div>
-                  <div className="conv-id mono">{m.id}</div>
-                </div>
+                <div style={{ fontWeight: 500 }} title={m.id}>{m.title}</div>
                 <div className="segmented">
                   <button className={state === "default" ? "active" : ""} onClick={() => void setOverride(m.id, null)}>继承</button>
                   <button className={state === "on" ? "active" : ""} onClick={() => void setOverride(m.id, true)}>开</button>

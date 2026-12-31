@@ -92,12 +92,7 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
                 const on = snapshot.config.modules[m.id] === true;
                 return (
                   <div key={m.id} className="module-row">
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 500 }}>
-                        <span>{m.title}</span>
-                      </div>
-                      <div className="conv-id mono" style={{ marginTop: 2 }}>{m.id}</div>
-                    </div>
+                    <div style={{ fontWeight: 500 }} title={m.id}>{m.title}</div>
                     <button
                       type="button"
                       role="switch"

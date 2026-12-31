@@ -1,20 +1,24 @@
 import React, { useState } from "react";
-import { Pause, Play, RefreshCw, Star, ExternalLink } from "lucide-react";
+import { Pause, Pin, Play, RefreshCw, Star, ExternalLink } from "lucide-react";
 import { apiRequest } from "../api";
 import type { ConversationRuntime, DaemonSnapshot } from "../../../shared/types";
 
 function statusMeta(s: ConversationRuntime["status"]): { label: string; cls: string; exceptional: boolean } {
   switch (s) {
-    case "busy": return { label: "运行中", cls: "chip-primary", exceptional: true };
-    case "waiting_allow": return { label: "待批准", cls: "chip-warning", exceptional: true };
-    case "uncertain": return { label: "待确认", cls: "chip-error", exceptional: true };
-    case "login_lost": return { label: "需登录", cls: "chip-error", exceptional: true };
-    case "view_blocked": return { label: "视图受阻", cls: "chip-warning", exceptional: true };
-    case "reloading": return { label: "重载中", cls: "chip-warning", exceptional: true };
+    case "busy": return { label: "运行中", cls: "tag-task", exceptional: true };
+    case "waiting_allow": return { label: "待批准", cls: "tag-pin", exceptional: true };
+    case "uncertain": return { label: "待确认", cls: "tag-error", exceptional: true };
+    case "login_lost": return { label: "需登录", cls: "tag-error", exceptional: true };
+    case "view_blocked": return { label: "视图受阻", cls: "tag-pin", exceptional: true };
+    case "reloading": return { label: "重载中", cls: "tag-pin", exceptional: true };
     case "paused": return { label: "已暂停", cls: "", exceptional: true };
     case "closed": return { label: "未打开", cls: "", exceptional: false };
-    default: return { label: "空闲", cls: "", exceptional: false };
+    default: return { label: "空闲", cls: "tag-ok", exceptional: false };
   }
+}
+
+function modeClass(mode: ConversationRuntime["mode"]): string {
+  return mode === "task" ? "tag-task" : mode === "chat" ? "tag-chat" : "";
 }
 
 function modeLabel(mode: ConversationRuntime["mode"]): string {
@@ -97,27 +101,21 @@ export function OverviewView({
                       <h3 className="conv-title" title={c.title}>{c.title}</h3>
                       <div className="conv-id mono">{c.id}</div>
                     </div>
-                    {sm.exceptional ? (
-                      <span className={`chip ${sm.cls}`}>{sm.label}</span>
-                    ) : (
-                      <span style={{ fontSize: 12, color: "var(--md-on-surface-variant)", whiteSpace: "nowrap" }}>{sm.label}</span>
-                    )}
+                    <span className={`tag ${sm.cls}`}>{sm.label}</span>
                   </div>
 
-                  <div className="conv-meta-row">
-                    <span>{modeLabel(c.mode)}{c.modeOverride ? " (手动)" : ""}</span>
-                    {c.pinned && <span>置顶</span>}
-                    {c.pinWatch && <span className="chip chip-warning">常驻</span>}
-                    {c.pendingAllows > 0 && <span className="chip chip-warning">待批 {c.pendingAllows}</span>}
-                    {c.lastClassification && <span className="chip chip-purple">{c.lastClassification}</span>}
-                    <span>流 {c.openStreams}</span>
-                    <span>批准 {c.approvedCount}</span>
-                    <span>重载 {c.reloadsLastHour}</span>
-                    {c.memoryMb !== null && <span>{c.memoryMb} MB</span>}
+                  <div className="conv-tags">
+                    <span className={`tag ${modeClass(c.mode)}`}>
+                      {modeLabel(c.mode)}{c.modeOverride ? " 手动" : ""}
+                    </span>
+                    {c.pinned && <span className="tag tag-pin"><Pin size={11} /> 置顶</span>}
+                    {c.pinWatch && <span className="tag tag-pin"><Star size={11} fill="currentColor" /> 常驻</span>}
+                    {c.pendingAllows > 0 && <span className="tag tag-pin">待批 {c.pendingAllows}</span>}
+                    {c.lastClassification && <span className="tag tag-chat">{c.lastClassification}</span>}
                   </div>
 
                   {c.turnNotice && (
-                    <div className="chip chip-error" style={{ whiteSpace: "normal", borderRadius: 10, padding: "6px 10px" }}>
+                    <div className="tag tag-error" style={{ whiteSpace: "normal", padding: "6px 10px" }}>
                       {c.turnNotice}
                     </div>
                   )}
@@ -125,6 +123,25 @@ export function OverviewView({
                   {c.lastResponsePreview && (
                     <div className="conv-preview-wrap">{c.lastResponsePreview}</div>
                   )}
+
+                  <div className="conv-stat-grid">
+                    <div className="conv-stat">
+                      <span className="conv-stat-label">流</span>
+                      <span className="conv-stat-value" style={c.openStreams > 0 ? { color: "var(--md-primary)" } : undefined}>{c.openStreams}</span>
+                    </div>
+                    <div className="conv-stat">
+                      <span className="conv-stat-label">批准</span>
+                      <span className="conv-stat-value">{c.approvedCount}</span>
+                    </div>
+                    <div className="conv-stat">
+                      <span className="conv-stat-label">重载</span>
+                      <span className="conv-stat-value" style={c.reloadsLastHour > 0 ? { color: "var(--md-warning)" } : undefined}>{c.reloadsLastHour}</span>
+                    </div>
+                    <div className="conv-stat">
+                      <span className="conv-stat-label">内存</span>
+                      <span className="conv-stat-value">{c.memoryMb !== null ? `${c.memoryMb} MB` : "-"}</span>
+                    </div>
+                  </div>
 
                   <div className="conv-actions" onClick={(e) => e.stopPropagation()}>
                     <button className="btn" onClick={() => void patchConv(c.id, { paused: !c.paused })}>
@@ -162,11 +179,11 @@ export function OverviewView({
                   <td className="title-cell" title={c.title}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                       <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }}>{c.title}</span>
-                      {c.pinned && <span style={{ fontSize: 11, color: "var(--md-on-surface-variant)", whiteSpace: "nowrap" }}>置顶</span>}
-                      {c.pinWatch && <span className="chip chip-warning">常驻</span>}
+                      {c.pinned && <span className="tag tag-pin"><Pin size={11} /> 置顶</span>}
+                      {c.pinWatch && <span className="tag tag-pin"><Star size={11} fill="currentColor" /> 常驻</span>}
                     </div>
                   </td>
-                  <td className="nowrap-cell" style={{ color: "var(--md-on-surface-variant)" }}>{modeLabel(c.mode)}</td>
+                  <td className="nowrap-cell"><span className={`tag ${modeClass(c.mode)}`}>{modeLabel(c.mode)}</span></td>
                   <td className="nowrap-cell" style={{ color: "var(--md-on-surface-variant)", fontVariantNumeric: "tabular-nums" }} title={new Date(c.updatedAt).toLocaleString()}>
                     {shortTime(c.updatedAt)}
                   </td>
