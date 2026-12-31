@@ -10,9 +10,10 @@ test("parseSentinels: recognizes standalone CONTINUE, DISK_CLEANUP, DRIVE_WRITE,
     "<<<GW_REQ:DISK_CLEANUP>>>",
     "<<<GW_REQ:DRIVE_WRITE>>>",
     "<<<GW_REQ:HELP: 需要重新登录内网 registry>>>",
+    "<<<GW_REQ:HELP：中文冒号也兼容>>>",
   ].join("\n");
   const out = parseSentinels(input);
-  assert.equal(out.length, 4);
+  assert.equal(out.length, 5);
   assert.deepEqual(
     out.map((r) => ({ kind: r.kind, reason: r.reason, lineIndex: r.lineIndex })),
     [
@@ -20,6 +21,7 @@ test("parseSentinels: recognizes standalone CONTINUE, DISK_CLEANUP, DRIVE_WRITE,
       { kind: "DISK_CLEANUP", reason: undefined, lineIndex: 3 },
       { kind: "DRIVE_WRITE", reason: undefined, lineIndex: 4 },
       { kind: "HELP", reason: "需要重新登录内网 registry", lineIndex: 5 },
+      { kind: "HELP", reason: "中文冒号也兼容", lineIndex: 6 },
     ],
   );
 });
