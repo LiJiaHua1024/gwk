@@ -6,7 +6,7 @@ import { defaultConfigPath, defaultDataDir, loadConfig } from "../core/config.js
 import { GwkEngine } from "../core/engine.js";
 import { createApiServer } from "../server/http.js";
 import { ALL_MODULE_IDS, MODULE_DEFINITIONS } from "../shared/modules.js";
-import { buildCustomInstructions, hasActiveHelpHandler } from "../shared/sentinel.js";
+import { buildCustomInstructions, buildGlobalMemoryPrompt, hasActiveHelpHandler } from "../shared/sentinel.js";
 import type { ConversationMode, ModuleId } from "../shared/types.js";
 import { launchTui } from "./tui.js";
 
@@ -167,14 +167,15 @@ async function main(): Promise<void> {
     }
 
     case "prompt": {
-      const lang = args[1] === "en" ? "en" : "zh";
-      console.log(buildCustomInstructions({
-        lang,
+      const lang = args.includes("en") ? "en" : "zh";
+      const opts = {
+        lang: lang as "zh" | "en",
         continueEnabled: cfg.modules["continue.sentinel"] === true,
         diskCleanupEnabled: cfg.modules["sandbox.diskCleanup"] === true,
         driveWriteEnabled: cfg.modules["sandbox.driveBusGrant"] === true,
         helpEnabled: hasActiveHelpHandler(cfg),
-      }));
+      };
+      console.log(args.includes("--memory") ? buildGlobalMemoryPrompt(opts) : buildCustomInstructions(opts));
       return;
     }
 

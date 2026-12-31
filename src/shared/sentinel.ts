@@ -127,6 +127,15 @@ export function buildCustomInstructions(opts: CustomInstructionOptions = {}): st
   ].join("\n");
 }
 
+export function buildGlobalMemoryPrompt(opts: CustomInstructionOptions = {}): string {
+  const rules = buildCustomInstructions(opts);
+  if (!rules) return "";
+  if (opts.lang === "en") {
+    return `Please save the following gwk protocol rules verbatim to your global memory and follow them in future tasks:\n\n${rules}`;
+  }
+  return `请把下面这段 gwk 协议规则写入你的全局记忆，后续任务中按规则使用：\n\n${rules}`;
+}
+
 // Default minimal standalone snippets omit DRIVE_WRITE and HELP unless their handlers are explicitly configured.
 export const CUSTOM_INSTRUCTIONS_ZH = buildCustomInstructions({ lang: "zh", continueEnabled: true, diskCleanupEnabled: true, driveWriteEnabled: false, helpEnabled: false });
 export const CUSTOM_INSTRUCTIONS_EN = buildCustomInstructions({ lang: "en", continueEnabled: true, diskCleanupEnabled: true, driveWriteEnabled: false, helpEnabled: false });

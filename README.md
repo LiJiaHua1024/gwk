@@ -61,10 +61,10 @@ node dist/cli/main.js tui
 
 ### 1. 自定义指令与全局记忆
 
-运行 `gwk prompt zh` 或 `gwk prompt en`，或在 Web 界面“协议指令”页复制短文本，并同时配置到两处：
+在 Web 界面“协议指令”页（或运行 `gwk prompt zh` / `gwk prompt en`）复制对应内容，并配置到两处：
 
-1. Gemini 设置中的自定义指令。
-2. 在任意对话中要求 Gemini 将该约定写入全局记忆。
+1. Gemini 设置 → 个性化智能服务 → 给 Gemini 的指令 → 添加。
+2. 切换到“全局记忆”选项，复制整段发给 Gemini Work，由它写入全局记忆。
 
 生成内容会按当前配置自动裁剪：默认只含续跑与清盘；开启 Drive 写授权后增加对应标记；启用并配置通知或 Manager 后增加求助标记，避免发出无人接应的请求。详见 [docs/custom-instructions.md](docs/custom-instructions.md)。
 

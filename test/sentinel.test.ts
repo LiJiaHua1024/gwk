@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCustomInstructions, hasActiveHelpHandler, parseSentinels } from "../src/shared/sentinel.js";
+import { buildCustomInstructions, buildGlobalMemoryPrompt, hasActiveHelpHandler, parseSentinels } from "../src/shared/sentinel.js";
 
 test("parseSentinels: recognizes standalone CONTINUE, DISK_CLEANUP, DRIVE_WRITE, and HELP", () => {
   const input = [
@@ -73,4 +73,9 @@ test("buildCustomInstructions: omits HELP and DRIVE_WRITE unless handlers are en
   assert.ok(withHelp.includes("<<<GW_REQ:DRIVE_WRITE>>>"));
   assert.ok(withHelp.includes("<<<GW_REQ:HELP:"));
   assert.equal(withHelp.includes("DISK_CLEANUP"), false);
+
+  const mem = buildGlobalMemoryPrompt({ lang: "zh", continueEnabled: true, diskCleanupEnabled: true, driveWriteEnabled: false, helpEnabled: false });
+  assert.ok(mem.includes("全局记忆"));
+  assert.ok(mem.includes("<<<GW_REQ:CONTINUE>>>"));
+  assert.equal(mem.includes("HELP"), false);
 });

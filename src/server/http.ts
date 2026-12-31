@@ -3,7 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MODULE_DEFINITIONS, ALL_MODULE_IDS } from "../shared/modules.js";
-import { buildCustomInstructions, hasActiveHelpHandler, parseSentinels } from "../shared/sentinel.js";
+import { buildCustomInstructions, buildGlobalMemoryPrompt, hasActiveHelpHandler, parseSentinels } from "../shared/sentinel.js";
 import { CLASSIFIER_PROMPT_TEMPLATE } from "../modules/supervision.js";
 import type { ConversationMode, DaemonSnapshot, ModuleId } from "../shared/types.js";
 import type { GwkEngine } from "../core/engine.js";
@@ -124,6 +124,8 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
         return sendJson(res, 200, {
           customInstructionsZh: buildCustomInstructions({ lang: "zh", ...flags }),
           customInstructionsEn: buildCustomInstructions({ lang: "en", ...flags }),
+          globalMemoryZh: buildGlobalMemoryPrompt({ lang: "zh", ...flags }),
+          globalMemoryEn: buildGlobalMemoryPrompt({ lang: "en", ...flags }),
           included: flags,
           classifierPrompt: CLASSIFIER_PROMPT_TEMPLATE,
         });

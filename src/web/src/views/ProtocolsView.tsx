@@ -6,6 +6,8 @@ import type { SentinelRequest } from "../../../shared/types";
 interface PromptBundle {
   customInstructionsZh: string;
   customInstructionsEn: string;
+  globalMemoryZh: string;
+  globalMemoryEn: string;
   included?: {
     continueEnabled: boolean;
     diskCleanupEnabled: boolean;
@@ -17,7 +19,9 @@ interface PromptBundle {
 
 export function ProtocolsView() {
   const [prompts, setPrompts] = useState<PromptBundle | null>(null);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [target, setTarget] = useState<"instructions" | "memory">("instructions");
+  const [lang, setLang] = useState<"zh" | "en">("zh");
+  const [copied, setCopied] = useState(false);
   const [sample, setSample] = useState(
     "本轮已跑满 120 步上限，剩余验证尚未完成。\n\n```text\n示例里提到 <<<GW_REQ:DISK_CLEANUP>>> 不会被触发\n```\n> 引用中的 <<<GW_REQ:HELP: 测试>>> 也不会被触发\n\n<<<GW_REQ:CONTINUE>>>",
   );
@@ -31,10 +35,25 @@ export function ProtocolsView() {
     }).then((res) => setParsed(res.requests)).catch(() => {});
   }, []);
 
-  const copy = (key: string, text: string) => {
-    void navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1600);
+  const currentText = !prompts
+    ? ""
+    : target === "instructions"
+    ? (lang === "zh" ? prompts.customInstructionsZh : prompts.customInstructionsEn)
+    : (lang === "zh" ? prompts.globalMemoryZh : prompts.globalMemoryEn);
+
+  const placementHint = target === "instructions"
+    ? (lang === "zh"
+      ? "设置 → 个性化智能服务 → 给 Gemini 的指令 → 添加"
+      : "Settings → Personalization → Instructions for Gemini → Add")
+    : (lang === "zh"
+      ? "打开 Gemini Work 对话直接发送"
+      : "Send directly in a Gemini Work chat");
+
+  const copy = () => {
+    if (!currentText) return;
+    void navigator.clipboard.writeText(currentText);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
   };
 
   const runTest = async () => {
@@ -47,49 +66,77 @@ export function ProtocolsView() {
 
   return (
     <>
-      {prompts?.included && (
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <span className={`chip ${prompts.included.continueEnabled ? "chip-success" : ""}`}>CONTINUE</span>
-          <span className={`chip ${prompts.included.diskCleanupEnabled ? "chip-success" : ""}`}>DISK_CLEANUP</span>
-          <span className={`chip ${prompts.included.driveWriteEnabled ? "chip-success" : ""}`}>DRIVE_WRITE</span>
-          <span className={`chip ${prompts.included.helpEnabled ? "chip-success" : ""}`}>HELP</span>
-        </div>
-      )}
-      <div className="split-2">
-        <section className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h2 style={{ margin: 0, fontSize: 16 }}>中文</h2>
-            <button className="btn btn-tonal" onClick={() => prompts && copy("zh", prompts.customInstructionsZh)}>
-              {copiedKey === "zh" ? <><Check size={14} /> 已复制</> : <><Copy size={14} /> 复制</>}
-            </button>
+      <section className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <div className="segmented" role="tablist">
+              <button
+                type="button"
+                className={target === "instructions" ? "active" : ""}
+                onClick={() => { setTarget("instructions"); setCopied(false); }}
+              >
+                自定义指令
+              </button>
+              <button
+                type="button"
+                className={target === "memory" ? "active" : ""}
+                onClick={() => { setTarget("memory"); setCopied(false); }}
+              >
+                全局记忆
+              </button>
+            </div>
+            <div className="segmented" role="tablist">
+              <button
+                type="button"
+                className={lang === "zh" ? "active" : ""}
+                onClick={() => { setLang("zh"); setCopied(false); }}
+              >
+                中文
+              </button>
+              <button
+                type="button"
+                className={lang === "en" ? "active" : ""}
+                onClick={() => { setLang("en"); setCopied(false); }}
+              >
+                English
+              </button>
+            </div>
           </div>
-          <pre className="code-box">{prompts?.customInstructionsZh || "加载中…"}</pre>
-        </section>
 
-        <section className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h2 style={{ margin: 0, fontSize: 16 }}>English</h2>
-            <button className="btn btn-tonal" onClick={() => prompts && copy("en", prompts.customInstructionsEn)}>
-              {copiedKey === "en" ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy</>}
-            </button>
-          </div>
-          <pre className="code-box">{prompts?.customInstructionsEn || "Loading…"}</pre>
-        </section>
-      </div>
-
-      <section className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <h2 style={{ margin: 0, fontSize: 16 }}>解析测试</h2>
-          <button className="btn btn-primary" onClick={() => void runTest()}><Play size={14} /> 运行</button>
+          <button className="btn btn-primary" disabled={!currentText} onClick={copy}>
+            {copied ? <><Check size={14} /> 已复制</> : <><Copy size={14} /> 复制</>}
+          </button>
         </div>
-        <textarea className="textarea mono" style={{ minHeight: 150 }} value={sample} onChange={(e) => setSample(e.target.value)} />
-        <pre className="code-box mono">{JSON.stringify(parsed, null, 2)}</pre>
+
+        <div style={{ fontSize: 13, color: "var(--md-on-surface-variant)" }}>{placementHint}</div>
+
+        <div className="prompt-surface">{currentText || "加载中"}</div>
+
+        {prompts?.included && (
+          <div className="conv-tags">
+            {prompts.included.continueEnabled && <span className="tag tag-ok">CONTINUE</span>}
+            {prompts.included.diskCleanupEnabled && <span className="tag tag-ok">DISK_CLEANUP</span>}
+            {prompts.included.driveWriteEnabled && <span className="tag tag-ok">DRIVE_WRITE</span>}
+            {prompts.included.helpEnabled && <span className="tag tag-ok">HELP</span>}
+          </div>
+        )}
       </section>
 
-      <section className="card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        <h2 style={{ margin: 0, fontSize: 16 }}>分类器 Prompt</h2>
-        <pre className="code-box">{prompts?.classifierPrompt || "加载中…"}</pre>
-      </section>
+      <details className="card disclosure">
+        <summary>解析测试</summary>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 14 }}>
+          <textarea className="textarea mono" style={{ minHeight: 140 }} value={sample} onChange={(e) => setSample(e.target.value)} />
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button className="btn" onClick={() => void runTest()}><Play size={14} /> 运行</button>
+          </div>
+          <pre className="code-box mono">{JSON.stringify(parsed, null, 2)}</pre>
+        </div>
+      </details>
+
+      <details className="card disclosure">
+        <summary>分类器 Prompt</summary>
+        <div className="prompt-surface" style={{ marginTop: 14 }}>{prompts?.classifierPrompt || "加载中"}</div>
+      </details>
     </>
   );
 }
