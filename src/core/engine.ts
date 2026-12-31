@@ -138,6 +138,7 @@ export class GwkEngine extends EventEmitter {
   private classifyQueue: (() => void)[] = [];
   private lastDiskGlobalAt = 0;
   private lastGlobalHungReloadAt = 0;
+  private bareReloadTs = new Map<string, number[]>();
 
   constructor({
     dataDir = defaultDataDir(),
@@ -1005,7 +1006,8 @@ export class GwkEngine extends EventEmitter {
         actor.consecutiveTimeouts = (actor.consecutiveTimeouts || 0) + 1;
         const nowMs = Date.now();
         const convId = actor.convId || actor.boundConvId;
-        const recent = convId ? this.store.getReloadTimestamps(convId, nowMs - 3600_000) : [];
+        if (!convId) return; // Never hung-renderer reload bare /app landing tabs.
+        const recent = this.store.getReloadTimestamps(convId, nowMs - 3600_000);
         const gate = canReload(recent, nowMs, this.config.thresholds.maxReloadsPerHour, this.config.thresholds.reloadCooldownMin);
         const globalReady = nowMs - this.lastGlobalHungReloadAt >= 20_000;
         // Require 2 consecutive timeouts, honor per-tab budget/cooldown, and pace global reloads so host spikes cannot cause reload storms.
@@ -1667,6 +1669,11 @@ export class GwkEngine extends EventEmitter {
   private async triggerReload(actor: TabActor, reason: string): Promise<void> {
     const convId = actor.convId || actor.boundConvId;
     if (convId) this.store.recordReload(convId, reason, Date.now());
+    else {
+      const list = (this.bareReloadTs.get(actor.target.id) || []).filter((t) => Date.now() - t < 3600_000);
+      list.push(Date.now());
+      this.bareReloadTs.set(actor.target.id, list);
+    }
     actor.lastActivityAt = Date.now();
     actor.netLastAt = Date.now();
     actor.netOpen.clear();
