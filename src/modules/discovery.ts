@@ -31,7 +31,7 @@ export interface TabRuntimeInfo {
 }
 
 export interface DiscoveryPlan {
-  openItems: { id: string; title: string; href: string; pinned: boolean; reason: "new" | "reopen" | "pin_watch" | "pinned_probe" }[];
+  openItems: { id: string; title: string; href: string; pinned: boolean; reason: "new" | "reopen" | "pin_watch" | "pinned_running" | "pinned_probe" }[];
   closeTargetIds: { targetId: string; convId: string; reason: "duplicate" | "idle_reclaim" | "memory_reclaim" }[];
   nextState: DiscoveryState;
 }
@@ -136,6 +136,11 @@ export function planDiscovery({
 
     for (const item of sidebarItems) {
       if (pinWatchIds.has(item.id)) trySchedule(item, "pin_watch");
+    }
+
+    // Live Gemini sidebar shows progress_activity on currently running conversations, including pinned ones!
+    for (const item of sidebarItems) {
+      if (item.pinned && item.running) trySchedule(item, "pinned_running");
     }
 
     const slotsLeft = () => (memoryReclaimEnabled ? Math.max(0, maxOpenTabs - openDistinctCount - openItems.length) : thresholds.maxOpensPerCycle);

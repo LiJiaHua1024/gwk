@@ -157,12 +157,28 @@ test("e2e: real Chromium + GwkEngine + HTTP/SSE API", { timeout: 60_000 }, async
     }
     assert.deepEqual(await helper.eval("window.__sentMessages"), ["继续", "继续", "继续"]);
 
-    // 6) Diagnostics API & pinned/recent sidebar detection.
-    const diagRes = await (await fetch(`http://127.0.0.1:${apiPort}/api/diagnostics`)).json() as { items: { pinnedCount: number; recentCount: number; variant: string }[] };
-    assert.equal(diagRes.items.length, 1);
-    assert.equal(diagRes.items[0].variant, "merged-remy");
-    assert.equal(diagRes.items[0].pinnedCount, 1);
-    assert.equal(diagRes.items[0].recentCount, 1);
+    // 6) Diagnostics API + real model-menu probe (Task vs Chat vs unloaded).
+    for (let i = 0; i < 20; i++) {
+      if (!(await helper.eval<boolean>("!!document.getElementById('stop-btn')"))) break;
+      await sleep(100);
+    }
+    await helper.eval("window.__menuVariant = 'task'");
+    const diagTask = await (await fetch(`http://127.0.0.1:${apiPort}/api/diagnostics?probeMenu=1`)).json() as { items: { pinnedCount: number; recentCount: number; variant: string; mode: string; taskMode: boolean; modeSignals: Record<string, unknown> }[] };
+    assert.equal(diagTask.items.length, 1);
+    assert.equal(diagTask.items[0].variant, "merged-remy");
+    assert.equal(diagTask.items[0].pinnedCount, 1);
+    assert.equal(diagTask.items[0].recentCount, 1);
+    assert.equal(diagTask.items[0].mode, "task");
+    assert.equal(diagTask.items[0].taskMode, false); // No <crust-task>: dead-stream reload must stay active!
+    assert.equal((diagTask.items[0].modeSignals.modelMenuProbe as { reason?: string })?.reason, "model-menu-3-items-no-auto-no-thinking");
+
+    await helper.eval("window.__menuVariant = 'chat'");
+    const diagChat = await (await fetch(`http://127.0.0.1:${apiPort}/api/diagnostics?probeMenu=1`)).json() as { items: { mode: string; modeSignals: Record<string, unknown> }[] };
+    assert.equal(diagChat.items[0].mode, "chat", JSON.stringify(diagChat.items[0].modeSignals));
+
+    await helper.eval("window.__menuVariant = 'empty'");
+    const diagEmpty = await (await fetch(`http://127.0.0.1:${apiPort}/api/diagnostics?probeMenu=1`)).json() as { items: { mode: string; modeSignals: Record<string, unknown> }[] };
+    assert.equal(diagEmpty.items[0].mode, "unknown", JSON.stringify(diagEmpty.items[0].modeSignals));
 
     // 7) Live screenshot endpoint returns valid PNG.
     const shotResp = await fetch(`http://127.0.0.1:${apiPort}/api/conversations/conv-alpha/screenshot?fresh=1`);

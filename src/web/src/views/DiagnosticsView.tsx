@@ -8,10 +8,10 @@ export function DiagnosticsView({ snapshot }: { snapshot: DaemonSnapshot }) {
   const [loading, setLoading] = useState(false);
   const [cleanupOut, setCleanupOut] = useState<string>("");
 
-  const probe = async () => {
+  const probe = async (probeMenu = false) => {
     setLoading(true);
     try {
-      const res = await apiRequest<{ items: DiagnosticsSnapshot[] }>("/api/diagnostics");
+      const res = await apiRequest<{ items: DiagnosticsSnapshot[] }>(`/api/diagnostics${probeMenu ? "?probeMenu=1" : ""}`);
       setItems(res.items);
     } finally {
       setLoading(false);
@@ -34,9 +34,14 @@ export function DiagnosticsView({ snapshot }: { snapshot: DaemonSnapshot }) {
             <h2 style={{ margin: 0, fontSize: 16 }}>实时 DOM 选择器探针</h2>
             <div className="kpi-sub">Google 改版或出现「对话/任务」界面异常时，直接采集真实页面信号核对。</div>
           </div>
-          <button className="btn btn-primary" disabled={loading || !snapshot.cdpConnected} onClick={() => void probe()}>
-            <RefreshCw size={14} /> {loading ? "采集中…" : "采集当前打开标签"}
-          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-tonal" disabled={loading || !snapshot.cdpConnected} onClick={() => void probe(true)}>
+              探测模型菜单（分辨任务/对话）
+            </button>
+            <button className="btn btn-primary" disabled={loading || !snapshot.cdpConnected} onClick={() => void probe(false)}>
+              <RefreshCw size={14} /> {loading ? "采集中…" : "采集当前打开标签"}
+            </button>
+          </div>
         </div>
 
         {items.length === 0 ? (

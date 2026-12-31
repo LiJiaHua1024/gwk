@@ -75,3 +75,24 @@ test("planDiscovery: protects busy/pending/pinWatch tabs and probes pinned items
   // r1 has a pending Allow so it must NOT be reclaimed!
   assert.equal(plan.closeTargetIds.some((c) => c.convId === "r1"), false);
 });
+
+test("planDiscovery: opens pinned conversations displaying live running spinner without keeping idle pinned chats open", () => {
+  const sidebar: SidebarItem[] = [
+    { id: "p-idle", title: "Idle Pin", href: "/app/p-idle", pinned: true, running: false },
+    { id: "p-run", title: "Running Pin", href: "/app/p-run", pinned: true, running: true },
+  ];
+  const plan = planDiscovery({
+    sidebarItems: sidebar,
+    targets: [],
+    tabInfos: new Map(),
+    pinWatchIds: new Set(),
+    autoOpenEnabled: true,
+    memoryReclaimEnabled: true,
+    dedupeEnabled: true,
+    state: emptyDiscoveryState(),
+    thresholds: { ...DEFAULT_THRESHOLDS, maxOpenTabs: 3, pinnedProbeIntervalSec: 0 },
+    nowMs: 10_000,
+    convOf,
+  });
+  assert.deepEqual(plan.openItems.map((i) => ({ id: i.id, reason: i.reason })), [{ id: "p-run", reason: "pinned_running" }]);
+});

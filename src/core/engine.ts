@@ -93,6 +93,7 @@ interface TabActor {
   memoryMb: number | null;
   lastMemAt: number;
   lastShotAt: number;
+  probedMode: { mode: ConversationMode; reason: string; items: string[]; unloaded: boolean; at: number } | null;
   runtime: ConversationRuntime | null;
   unsubNet: (() => void)[];
 }
@@ -340,7 +341,7 @@ export class GwkEngine extends EventEmitter {
     }
   }
 
-  async captureDiagnostics(convId?: string | null): Promise<DiagnosticsSnapshot[]> {
+  async captureDiagnostics(convId?: string | null, { probeMenu = false }: { probeMenu?: boolean } = {}): Promise<DiagnosticsSnapshot[]> {
     const list = convId ? [this.findActorByConv(convId)].filter(Boolean) as TabActor[] : [...this.tabs.values()];
     const out: DiagnosticsSnapshot[] = [];
     for (const actor of list) {
@@ -349,18 +350,58 @@ export class GwkEngine extends EventEmitter {
           "window.__gwkAgent && window.__gwkAgent.diagnostics ? window.__gwkAgent.diagnostics() : null",
           6000,
         );
-        if (diag) {
-          out.push({
-            ...diag,
-            convId: actor.convId,
-            tabId: actor.target.id,
-            openStreams: actor.netOpen.size,
-            capturedAt: Date.now(),
-          });
+        if (!diag) continue;
+        if (probeMenu && !diag.busy) {
+          const menuProbe = await this.probeActorModelMenu(actor);
+          if (menuProbe) {
+            diag.mode = menuProbe.mode;
+            diag.modeSignals = { ...diag.modeSignals, modelMenuProbe: menuProbe };
+          }
         }
+        out.push({
+          ...diag,
+          convId: actor.convId,
+          tabId: actor.target.id,
+          openStreams: actor.netOpen.size,
+          capturedAt: Date.now(),
+        });
       } catch {}
     }
     return out;
+  }
+
+  private async probeActorModelMenu(actor: TabActor): Promise<{ mode: ConversationMode; reason: string; items: string[]; unloaded: boolean; at: number } | null> {
+    return this.focusLease.withFocus(async () => {
+      try {
+        const res = await actor.session.eval<{ ok?: boolean; mode?: ConversationMode; reason?: string; unloaded?: boolean; items?: string[] }>(
+          "window.__gwkAgent && window.__gwkAgent.probeModelMenu ? window.__gwkAgent.probeModelMenu() : null",
+          6000,
+        );
+        if (!res || !res.ok) return null;
+        const info = {
+          mode: (res.mode || "unknown") as ConversationMode,
+          reason: res.reason || "model-menu-probe",
+          items: Array.isArray(res.items) ? res.items : [],
+          unloaded: !!res.unloaded,
+          at: Date.now(),
+        };
+        actor.probedMode = info;
+        if (actor.convId) {
+          this.audit({
+            convId: actor.convId,
+            category: "health",
+            action: "mode.probe_menu",
+            outcome: info.unloaded ? "blocked" : "ok",
+            summary: info.unloaded
+              ? `模型菜单未加载出来（可能网络问题）：${info.reason}`
+              : `模型菜单判定为 ${info.mode}（${info.items.join(" / ")}）`,
+          });
+        }
+        return info;
+      } catch {
+        return null;
+      }
+    });
   }
 
   getSnapshot(): DaemonSnapshot {
@@ -542,6 +583,7 @@ export class GwkEngine extends EventEmitter {
       memoryMb: null,
       lastMemAt: 0,
       lastShotAt: 0,
+      probedMode: null,
       runtime: null,
       unsubNet: [],
     };
@@ -739,9 +781,11 @@ export class GwkEngine extends EventEmitter {
     }
 
     // Evaluate health self-healing reloads (NEVER gated behind supervision!).
+    // Note: dead-stream exemption uses strictly <crust-task> (snap.taskMode), NOT general Task chat mode!
     const recentReloads = this.store.getReloadTimestamps(convId, nowMs - 3600_000);
-    const effectiveMode: ConversationMode = meta?.modeOverride ?? snap.mode;
-    const effectiveTaskMode = meta?.modeOverride === "task" ? true : meta?.modeOverride === "chat" ? false : snap.taskMode;
+    const effectiveMode: ConversationMode = meta?.modeOverride ?? (snap.mode !== "unknown" ? snap.mode : (actor.probedMode?.mode ?? "unknown"));
+    const effectiveModeReason = meta?.modeOverride ? "manual-override" : (snap.mode !== "unknown" ? snap.modeReason : (actor.probedMode?.reason ?? snap.modeReason));
+    const effectiveTaskMode = meta?.modeOverride === "chat" ? false : snap.taskMode;
     const reloadDecision = evaluateHealthReload({
       enabled: eff,
       thresholds: this.config.thresholds,
@@ -767,7 +811,7 @@ export class GwkEngine extends EventEmitter {
 
     // Login lost notification.
     if (snap.loginLost) {
-      this.updateActorRuntime(actor, snap, meta!, eff, effectiveMode, effectiveTaskMode, "login_lost");
+      this.updateActorRuntime(actor, snap, meta!, eff, effectiveMode, effectiveModeReason, effectiveTaskMode, "login_lost");
       await this.escalate(convId, "LOGIN_LOST", "页面要求重新登录 Google 账号");
       return;
     }
@@ -837,7 +881,7 @@ export class GwkEngine extends EventEmitter {
       ? "busy"
       : "ok";
 
-    this.updateActorRuntime(actor, snap, meta!, eff, effectiveMode, effectiveTaskMode, recentStatus, lastPreview);
+    this.updateActorRuntime(actor, snap, meta!, eff, effectiveMode, effectiveModeReason, effectiveTaskMode, recentStatus, lastPreview);
   }
 
   private async reconcileActiveTurns(actor: TabActor, convId: string, snap: PageSnap): Promise<void> {
@@ -1252,6 +1296,7 @@ export class GwkEngine extends EventEmitter {
     meta: ReturnType<GwkStore["upsertConversation"]>,
     eff: Record<ModuleId, boolean>,
     mode: ConversationMode,
+    modeReason: string,
     taskMode: boolean,
     status: ConversationRuntime["status"],
     lastPreview = "",
@@ -1271,7 +1316,7 @@ export class GwkEngine extends EventEmitter {
       paused: meta.paused,
       mode,
       modeOverride: meta.modeOverride,
-      modeReason: meta.modeOverride ? "manual-override" : snap.modeReason,
+      modeReason,
       status,
       busy: snap.busy,
       taskMode,

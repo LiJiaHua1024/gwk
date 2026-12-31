@@ -304,7 +304,8 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
     };
   };
 
-  // Multi-signal mode detection: honest "unknown" when signals conflict or are absent.
+  // Multi-signal passive mode detection: honest "unknown" when signals conflict or are absent.
+  // Note: taskMode (used to exempt dead-stream reload) stays strictly tied to <crust-task> computer-use tasks.
   const detectMode = () => {
     const hasCrust = !!document.querySelector("crust-task");
     const hasRemy = Array.from(document.querySelectorAll("chat-window.is-remy-mode, .is-remy-mode")).some((el) => !el.hidden && el.getAttribute("aria-hidden") !== "true");
@@ -316,15 +317,65 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
     const hasAllowHistory = Array.from(document.querySelectorAll("button")).some((b) => allowRankOf(b) > 0);
     const bodyBox = composerOne();
     const placeholder = bodyBox ? (bodyBox.getAttribute("data-placeholder") || bodyBox.getAttribute("aria-label") || "") : "";
-    const signals = { hasCrust, hasRemy, taskActive, chatActive, hasAllowHistory, placeholder: placeholder.slice(0, 80) };
+    const modeBtn = document.querySelector('button[data-test-id="bard-mode-menu-button"]');
+    const modeBtnText = modeBtn ? text(modeBtn) : "";
+    const signals = { hasCrust, hasRemy, taskActive, chatActive, hasAllowHistory, modeBtnText, placeholder: placeholder.slice(0, 80) };
 
     if (hasCrust) return { mode: "task", reason: "crust-task-element", signals };
     if (taskActive && !chatActive) return { mode: "task", reason: "segmented-task-active", signals };
     if (hasAllowHistory) return { mode: "task", reason: "permission-card-present", signals };
     if (/任务|task/i.test(placeholder)) return { mode: "task", reason: "composer-placeholder", signals };
     if (chatActive && !taskActive && !hasAllowHistory && !hasCrust) return { mode: "chat", reason: "segmented-chat-active", signals };
-    if (hasRemy) return { mode: "unknown", reason: "merged-remy-layout", signals };
+    if (hasRemy) return { mode: "unknown", reason: "merged-remy-layout-needs-menu-probe", signals };
     return { mode: "unknown", reason: "insufficient-signals", signals };
+  };
+
+  // Active read-only model menu probe (called only on idle tabs under FocusLease).
+  // Verified against live Gemini web DOM (2026-12-31):
+  // - Task: exactly 3 gem-menu-item[role="menuitemradio"] items, NO "自动/Auto", NO thinking/reasoning strength control.
+  // - Chat: has "自动/Auto" AND/OR thinking/reasoning intensity control.
+  // - Empty/unloaded menu (e.g. network hiccup): returns mode="unknown" with unloaded=true.
+  st.probeModelMenu = async () => {
+    const btn = document.querySelector('button[data-test-id="bard-mode-menu-button"]') ||
+      Array.from(document.querySelectorAll("button")).find((b) => /模式选择器|mode selector/i.test(label(b)));
+    if (!btn || btn.disabled) return { ok: false, mode: "unknown", reason: "mode-button-missing", unloaded: true, items: [] };
+    if (isBusy()) return { ok: false, mode: "unknown", reason: "page-busy", unloaded: false, items: [] };
+    const beforePanes = new Set(Array.from(document.querySelectorAll(".cdk-overlay-pane")));
+    btn.click();
+    let items = [];
+    let paneText = "";
+    let hasThinkingControl = false;
+    for (let i = 0; i < 12; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      const menus = Array.from(document.querySelectorAll("gem-menu, [role='menu'], .cdk-overlay-pane"))
+        .filter((el) => !beforePanes.has(el) && el.querySelectorAll('gem-menu-item[role="menuitemradio"], [role="menuitemradio"], [role="menuitem"]').length > 0);
+      const target = menus[menus.length - 1];
+      if (!target) continue;
+      items = Array.from(target.querySelectorAll('gem-menu-item[role="menuitemradio"], [role="menuitemradio"], [role="menuitem"]'))
+        .map((el) => (el.innerText || el.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim())
+        .filter(Boolean);
+      paneText = (target.innerText || "").replace(/\\s+/g, " ").trim();
+      hasThinkingControl = !!target.querySelector('[role="slider"], mat-slider, [data-test-id*="think" i], [data-test-id*="reason" i]') ||
+        /思考(?:等级|强度|深度)|推理(?:等级|强度|深度)|thinking\\s*(?:level|effort|budget)|reasoning\\s*(?:level|effort)/i.test(paneText);
+      if (items.length > 0) break;
+    }
+    // Always close the popover with Escape regardless of outcome.
+    try {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true }));
+      const backdrop = document.querySelector(".cdk-overlay-backdrop");
+      if (backdrop) backdrop.click();
+    } catch {}
+    if (items.length === 0) {
+      return { ok: true, mode: "unknown", reason: "model-menu-unloaded", unloaded: true, items: [], hasAuto: false, hasThinkingControl: false };
+    }
+    const hasAuto = items.some((t) => /(?:^|\\s)(?:自动|auto)(?:\\s|$)/i.test(t));
+    if (hasAuto || hasThinkingControl) {
+      return { ok: true, mode: "chat", reason: "model-menu-auto-or-thinking", unloaded: false, items, hasAuto, hasThinkingControl };
+    }
+    if (items.length === 3 && !hasAuto && !hasThinkingControl) {
+      return { ok: true, mode: "task", reason: "model-menu-3-items-no-auto-no-thinking", unloaded: false, items, hasAuto, hasThinkingControl };
+    }
+    return { ok: true, mode: "unknown", reason: "model-menu-ambiguous", unloaded: false, items, hasAuto, hasThinkingControl };
   };
 
   // Stable turn-instance key for each model-response (NEVER pure text hash alone!).
@@ -402,17 +453,26 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
     }
   };
 
-  // Sidebar discovery: distinguish pinned vs recent items across legacy & 2026-12-30 layouts.
+  // Sidebar discovery: verified against live Gemini DOM (2026-12-31):
+  // - Conversation row container is [data-test-id="conversation"] containing a[href="/app/<id>"].
+  // - Pinned indicator: mat-icon[data-mat-icon-name="push_pin"] or aria-label containing "固定的对话"/"Pinned".
+  // - Live running indicator: mat-icon[data-mat-icon-name="progress_activity"].
   st.sidebar = () => {
     const seen = new Set();
     const items = [];
     let strategy = "none";
+    const rowOf = (el) => el.closest('[data-test-id="conversation"]') || el.closest("gem-nav-list-item") || el.parentElement || el;
     const isPinnedItem = (el) => {
-      if (el.getAttribute("data-pinned") === "true" || el.closest("[data-pinned='true'], .pinned-conversations, .pinned-section")) return true;
-      if (el.querySelector('[aria-label*="固定"], [aria-label*="Pinned" i], [aria-label*="置顶"], mat-icon[fonticon="keep"], mat-icon[data-mat-icon-name="keep"], mat-icon[data-mat-icon-name="push_pin"]')) return true;
-      const prevSection = el.closest("section, [role='region'], div")?.previousElementSibling;
+      const row = rowOf(el);
+      if (el.getAttribute("data-pinned") === "true" || row.getAttribute("data-pinned") === "true" || el.closest("[data-pinned='true'], .pinned-conversations, .pinned-section")) return true;
+      if (row.querySelector('[aria-label*="固定的对话"], [aria-label*="固定"], [aria-label*="Pinned" i], [aria-label*="置顶"], mat-icon[fonticon="keep"], mat-icon[data-mat-icon-name="keep"], mat-icon[data-mat-icon-name="push_pin"], mat-icon[fonticon="push_pin"]')) return true;
+      const prevSection = row.closest("section, [role='region'], div")?.previousElementSibling;
       const heading = prevSection && /固定|置顶|Pinned/i.test((prevSection.textContent || "").trim()) && (prevSection.textContent || "").length < 40;
       return !!heading;
+    };
+    const isRunningItem = (el) => {
+      const row = rowOf(el);
+      return !!row.querySelector('mat-icon[data-mat-icon-name="progress_activity"], mat-icon[fonticon="progress_activity"]');
     };
 
     const legacy = Array.from(document.querySelectorAll("gem-nav-list-item[data-conversation-id]"));
@@ -428,6 +488,7 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
           title: ((el.innerText || "").trim().split("\\n")[0] || "").slice(0, 80),
           href: a ? (a.getAttribute("href") || "/app/" + id) : "/app/" + id,
           pinned: isPinnedItem(el),
+          running: isRunningItem(el),
         });
       }
     } else {
@@ -446,6 +507,7 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
             title: ((el.innerText || el.textContent || "").trim().split("\\n")[0] || "").slice(0, 80),
             href: "/app/" + id,
             pinned: isPinnedItem(el),
+            running: isRunningItem(el),
           });
         }
       }
@@ -477,7 +539,8 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
       pending: allowButtons().length,
       choicePending: !!choiceCard(),
       busy: isBusy(),
-      taskMode: modeInfo.mode === "task" || !!document.querySelector("crust-task"),
+      // Only <crust-task> computer-use pages exempt dead-stream reload; normal Task chats still recover dead streams!
+      taskMode: !!document.querySelector("crust-task"),
       mode: modeInfo.mode,
       modeReason: modeInfo.reason,
       hasBox: !!box,
@@ -512,7 +575,7 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
       identity: idCheck,
       hasComposer: !!composerOne(),
       busy: isBusy(),
-      taskMode: modeInfo.mode === "task" || !!document.querySelector("crust-task"),
+      taskMode: !!document.querySelector("crust-task"),
       pendingAllows: allowButtons().length,
       turnNotice: turnNotice()?.text || null,
       sidebarStrategy: sb.strategy,

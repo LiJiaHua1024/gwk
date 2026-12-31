@@ -185,7 +185,8 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
 
       if (pathname === "/api/diagnostics" && method === "GET") {
         const convId = url.searchParams.get("convId") || null;
-        const items = await engine.captureDiagnostics(convId);
+        const probeMenu = url.searchParams.get("probeMenu") === "1";
+        const items = await engine.captureDiagnostics(convId, { probeMenu });
         return sendJson(res, 200, { items });
       }
 

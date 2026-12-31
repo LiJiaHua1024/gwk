@@ -35,6 +35,7 @@
         <rich-textarea>
           <div id="composer" contenteditable="true" role="textbox" data-placeholder="Ask Gemini"></div>
         </rich-textarea>
+        <button id="mode-btn" data-test-id="bard-mode-menu-button" aria-label="打开模式选择器，当前模式为“Carbon”">Carbon</button>
         <button id="send-btn" aria-label="发送">发送</button>
       </input-area-v2>
     </chat-window>
@@ -110,6 +111,35 @@
       hist.appendChild(el);
       return el;
     };
+
+    window.__menuVariant = "task";
+    document.getElementById("mode-btn").addEventListener("click", () => {
+      document.querySelectorAll(".cdk-overlay-pane.mock-menu").forEach((el) => el.remove());
+      if (window.__menuVariant === "empty") return;
+      const pane = document.createElement("div");
+      pane.className = "cdk-overlay-pane mock-menu";
+      const menu = document.createElement("gem-menu");
+      const items = window.__menuVariant === "chat"
+        ? ["自动 Auto", "日常帮助 Helium", "思考等级：高"]
+        : ["日常帮助 Helium", "更深入的分析 Neon", "代码和复杂工作 Carbon"];
+      for (const labelText of items) {
+        const mi = document.createElement("gem-menu-item");
+        mi.setAttribute("role", "menuitemradio");
+        mi.textContent = labelText;
+        menu.appendChild(mi);
+      }
+      if (window.__menuVariant === "chat") {
+        const slider = document.createElement("div");
+        slider.setAttribute("role", "slider");
+        slider.textContent = "思考等级";
+        menu.appendChild(slider);
+      }
+      pane.appendChild(menu);
+      document.body.appendChild(pane);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") document.querySelectorAll(".cdk-overlay-pane.mock-menu").forEach((el) => el.remove());
+    });
 
     sendBtn.addEventListener("click", () => {
       const val = (composer.innerText || composer.textContent || "").trim();
