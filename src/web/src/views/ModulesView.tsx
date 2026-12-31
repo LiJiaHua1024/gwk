@@ -150,7 +150,7 @@ export function ModulesView({
             <div className="field" key={k}>
               <label>{THRESHOLD_LABELS[k]}</label>
               <input
-                className="input mono"
+                className="input tabular"
                 type="number"
                 min={0}
                 value={Number.isFinite(thresholds[k]) ? thresholds[k] : 0}
@@ -223,7 +223,7 @@ export function ModulesView({
           <div className="field">
             <label>检查更新间隔 (小时)</label>
             <input
-              className="input mono"
+              className="input tabular"
               type="number"
               min={1}
               value={Number.isFinite(updateCfg.intervalHours) ? updateCfg.intervalHours : 12}

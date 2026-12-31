@@ -303,7 +303,7 @@ export function ConversationView({
               <tbody>
                 {audit.map((a) => (
                   <tr key={a.id}>
-                    <td className="mono nowrap-cell">{new Date(a.ts).toLocaleTimeString()}</td>
+                    <td className="tabular nowrap-cell">{new Date(a.ts).toLocaleTimeString()}</td>
                     <td className="nowrap-cell"><span className="tag">{a.category}</span></td>
                     <td className="mono nowrap-cell">{a.action}</td>
                     <td className="nowrap-cell"><span className={`tag ${a.outcome === "ok" ? "tag-ok" : a.outcome === "error" || a.outcome === "uncertain" ? "tag-error" : a.outcome === "blocked" ? "tag-pin" : ""}`}>{a.outcome}</span></td>

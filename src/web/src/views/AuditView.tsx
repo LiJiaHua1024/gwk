@@ -62,7 +62,7 @@ export function AuditView({ initialItems, notify }: { initialItems: AuditEntry[]
             <tbody>
               {items.map((a, idx) => (
                 <tr key={a.id ?? idx}>
-                  <td className="mono nowrap-cell">{new Date(a.ts).toLocaleString()}</td>
+                  <td className="tabular nowrap-cell">{new Date(a.ts).toLocaleString()}</td>
                   <td className="nowrap-cell"><span className="tag">{CAT_LABEL[a.category] || a.category}</span></td>
                   <td className="mono nowrap-cell">{a.convId ? a.convId.slice(0, 10) : "-"}</td>
                   <td className="mono nowrap-cell">{a.action}</td>

@@ -29,6 +29,8 @@
     "test:all": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js"
   },
   "dependencies": {
+    "@fontsource-variable/google-sans": "^6.0.2",
+    "@fontsource-variable/google-sans-code": "^6.0.2",
     "ink": "^8.0.0",
     "lucide-react": "^1.97.0",
     "react": "^19.3.0",

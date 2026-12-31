@@ -62,7 +62,7 @@ html, body, #root {
   min-height: 100%;
   background: var(--md-bg);
   color: var(--md-on-surface);
-  font-family: "Google Sans", "Noto Sans SC", "Inter", system-ui, -apple-system, sans-serif;
+  font-family: "Google Sans Variable", "Google Sans", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -74,7 +74,11 @@ button, input, select, textarea {
 }
 
 code, pre, .mono {
-  font-family: "JetBrains Mono", "SFMono-Regular", ui-monospace, monospace;
+  font-family: "Google Sans Code Variable", "Google Sans Code", "SFMono-Regular", ui-monospace, monospace;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
 }
 
 .app-shell {

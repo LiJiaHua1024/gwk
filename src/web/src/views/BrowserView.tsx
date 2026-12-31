@@ -109,10 +109,10 @@ export function BrowserView({
       <div className="kpi-grid">
         <div className="card-tonal">
           <div className="kpi-label">CDP 状态</div>
-          <div className="kpi-value" style={{ fontSize: 20, marginTop: 10, color: status?.cdpReachable ? "var(--md-success)" : "var(--md-error)" }}>
+          <div className="kpi-value" style={{ fontSize: 20, marginTop: 10, color: !status ? "var(--md-on-surface-variant)" : status.cdpReachable ? "var(--md-success)" : "var(--md-error)" }}>
             {status ? (status.cdpReachable ? "在线" : "离线") : "检测中"}
           </div>
-          <div className="kpi-sub mono">127.0.0.1:{status?.cdpPort ?? snapshot.cdpPort}</div>
+          <div className="kpi-sub tabular">127.0.0.1:{status?.cdpPort ?? snapshot.cdpPort}</div>
         </div>
         <div className="card-tonal">
           <div className="kpi-label">登录状态</div>
@@ -157,7 +157,7 @@ export function BrowserView({
         <div style={{ display: "flex", flexDirection: "column" }}>
           {[
             { label: "浏览器版本", value: status?.browserVersion || "-", mono: true },
-            { label: "可执行文件", value: status?.chromeBinary || "未找到", mono: true },
+            { label: "可执行文件", value: status ? (status.chromeBinary || "未找到") : "-", mono: true },
             { label: "Profile 目录", value: status ? (status.profileManagedExternally ? "由外部浏览器管理" : status.profileDir || "-") : "-", mono: !status?.profileManagedExternally },
             { label: "标签页", value: status ? `${status.attachedTabs} / ${status.openPages}` : "-", mono: false },
           ].map((row, idx, arr) => (
@@ -185,7 +185,7 @@ export function BrowserView({
             <div className="field">
               <label>CDP 端口</label>
               <input
-                className="input mono"
+                className="input tabular"
                 type="number"
                 min={1}
                 max={65535}
@@ -263,7 +263,7 @@ export function BrowserView({
                 return (
                   <tr key={c.name}>
                     <td className="mono nowrap-cell">{c.name}</td>
-                    <td className="mono nowrap-cell" style={{ color: "var(--md-on-surface-variant)" }}>{c.domain || "-"}</td>
+                    <td className="nowrap-cell" style={{ color: "var(--md-on-surface-variant)" }}>{c.domain || "-"}</td>
                     <td className="nowrap-cell">
                       {!c.present ? (
                         <span className="tag">缺失</span>

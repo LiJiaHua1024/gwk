@@ -146,7 +146,7 @@ export function App() {
             <span>{connected ? "已连接" : "重连中"}</span>
           </div>
           <div className="nav-version-row">
-            <span className="mono">v{snapshot?.version ?? "0.1.0"}</span>
+            <span className="tabular">v{snapshot?.version ?? "0.1.0"}</span>
             <button
               type="button"
               className="nav-check-btn"
