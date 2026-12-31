@@ -14,7 +14,7 @@ import { GwkStore, type TurnRecord } from "../store/db.js";
 import { resolveEffectiveModules } from "../shared/modules.js";
 import { parseSentinels } from "../shared/sentinel.js";
 import { emptyDiscoveryState, planDiscovery, type DiscoveryState, type TabRuntimeInfo } from "../modules/discovery.js";
-import { evaluateHealthReload, canReload, planDriftRecovery, type DriftState } from "../modules/health.js";
+import { evaluateHealthReload, canReload, planDriftRecovery, shouldWakeViewBlocked, type DriftState } from "../modules/health.js";
 import { reconcileContinueDelivery, sendExactTextViaCdp, type ContinueJournal } from "../modules/continuation.js";
 import { cleanupRemoteData, type DiskCleanupResult } from "../modules/sandbox.js";
 import { classifyTurn, runShellHook, sendNotifyWebhook } from "../modules/supervision.js";
@@ -31,7 +31,9 @@ import type {
   UpdateStatus,
 } from "../shared/types.js";
 
-const STREAM_URL_RE = /StreamGenerate|processSession|batchexecute|\/_\/BardChatUi\/data\//i;
+// Only genuine streaming endpoints may arm net-stall detection; short batchexecute RPCs fire constantly on page load.
+const STREAM_URL_RE = /StreamGenerate|processSession/i;
+const TASK_STREAM_URL_RE = /processSession/i;
 const sha1 = (s: string) => crypto.createHash("sha1").update(s).digest("hex");
 
 interface ResponseSnap {
@@ -82,6 +84,9 @@ interface TabActor {
   skeletonSinceMs: number;
   viewBlockedReason: string | null;
   viewBlockedSinceMs: number;
+  lastWakeKickAt?: number;
+  wakeAttempts?: number;
+  everSawTask?: boolean;
   noticeKey: string | null;
   noticeStableTicks: number;
   consecutiveTimeouts?: number;
@@ -879,6 +884,8 @@ export class GwkEngine extends EventEmitter {
         session.send("Runtime.enable", {}, 4000).catch(() => {}),
         session.send("Network.enable", {}, 4000).catch(() => {}),
         session.send("Performance.enable", {}, 4000).catch(() => {}),
+        session.send("Emulation.setFocusEmulationEnabled", { enabled: true }, 4000).catch(() => {}),
+        session.send("Page.setWebLifecycleState", { state: "active" }, 4000).catch(() => {}),
         session.send("Page.addScriptToEvaluateOnNewDocument", { source: this.pageAgentScript }, 4000).catch(() => {}),
       ]);
       await session.eval(this.pageAgentScript, 4000).catch(() => {});
@@ -926,6 +933,9 @@ export class GwkEngine extends EventEmitter {
     actor.unsubNet.push(
       session.on("Network.requestWillBeSent", (p) => {
         const req = p.request as { url?: string } | undefined;
+        if (req?.url && TASK_STREAM_URL_RE.test(req.url)) {
+          actor.everSawTask = true;
+        }
         if (req?.url && STREAM_URL_RE.test(req.url)) {
           actor.netArmed = true;
           actor.netOpen.add(String(p.requestId || ""));
@@ -1139,13 +1149,27 @@ export class GwkEngine extends EventEmitter {
         actor.viewBlockedReason = idCheck.reason;
         actor.viewBlockedSinceMs = nowMs;
       }
+      if (
+        shouldWakeViewBlocked({
+          viewBlockedReason: actor.viewBlockedReason,
+          viewBlockedSinceMs: actor.viewBlockedSinceMs,
+          nowMs,
+          lastWakeAt: actor.lastWakeKickAt || 0,
+          wakeAttempts: actor.wakeAttempts || 0,
+        })
+      ) {
+        actor.lastWakeKickAt = nowMs;
+        actor.wakeAttempts = (actor.wakeAttempts || 0) + 1;
+        await this.wakeStalledTab(actor, idCheck.reason);
+      }
     } else {
       actor.viewBlockedReason = null;
       actor.viewBlockedSinceMs = 0;
+      actor.lastWakeKickAt = 0;
+      actor.wakeAttempts = 0;
     }
 
     // Evaluate health self-healing reloads (NEVER gated behind supervision!).
-    // Note: dead-stream exemption uses strictly <crust-task> (snap.taskMode), NOT general Task chat mode!
     const recentReloads = this.store.getReloadTimestamps(convId, nowMs - 3600_000);
     const detectedMode: ConversationMode = snap.mode !== "unknown" ? snap.mode : (actor.probedMode?.mode ?? "unknown");
     const detectedModeReason = snap.mode !== "unknown" ? snap.modeReason : (actor.probedMode?.reason ?? snap.modeReason);
@@ -1153,7 +1177,8 @@ export class GwkEngine extends EventEmitter {
     actor.detectedModeReason = detectedModeReason;
     const effectiveMode: ConversationMode = meta?.modeOverride ?? detectedMode;
     const effectiveModeReason = meta?.modeOverride ? "manual-override" : detectedModeReason;
-    const effectiveTaskMode = meta?.modeOverride === "chat" ? false : snap.taskMode;
+    if (snap.taskMode || effectiveMode === "task") actor.everSawTask = true;
+    let effectiveTaskMode = meta?.modeOverride === "chat" ? false : (snap.taskMode || actor.everSawTask === true);
     const reloadDecision = evaluateHealthReload({
       enabled: eff,
       thresholds: this.config.thresholds,
@@ -1170,11 +1195,29 @@ export class GwkEngine extends EventEmitter {
       skeletonSinceMs: actor.skeletonSinceMs,
       viewBlockedReason: actor.viewBlockedReason,
       viewBlockedSinceMs: actor.viewBlockedSinceMs,
+      responses: snap.responseCount,
       recentReloadTs: recentReloads,
     });
     if (reloadDecision.shouldReload && reloadDecision.reason) {
-      await this.triggerReload(actor, reloadDecision.reason);
-      return;
+      if (
+        meta?.modeOverride !== "chat" &&
+        !effectiveTaskMode &&
+        (reloadDecision.reason === "net-stall" || reloadDecision.reason === "silent-busy")
+      ) {
+        const hasTaskShell = await actor.session
+          .eval<boolean>("Boolean(document.querySelector('crust-task, remy-plan-pill, computer-use-action-menu'))", 4000)
+          .catch(() => false);
+        if (hasTaskShell) {
+          actor.everSawTask = true;
+          effectiveTaskMode = true;
+        } else {
+          await this.triggerReload(actor, reloadDecision.reason);
+          return;
+        }
+      } else {
+        await this.triggerReload(actor, reloadDecision.reason);
+        return;
+      }
     }
 
     // Login lost notification.
@@ -1666,6 +1709,24 @@ export class GwkEngine extends EventEmitter {
     }
   }
 
+  private async wakeStalledTab(actor: TabActor, reason: string): Promise<void> {
+    const convId = actor.convId || actor.boundConvId;
+    await Promise.all([
+      actor.session.send("Emulation.setFocusEmulationEnabled", { enabled: true }, 3000).catch(() => {}),
+      actor.session.send("Page.setWebLifecycleState", { state: "active" }, 3000).catch(() => {}),
+    ]);
+    await actor.session
+      .send("Page.captureScreenshot", { format: "jpeg", quality: 1, clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } }, 4000)
+      .catch(() => {});
+    this.audit({
+      convId,
+      category: "health",
+      action: "tab.wake",
+      outcome: "ok",
+      summary: `已唤醒后台渲染帧（原因：${reason}，第 ${actor.wakeAttempts || 1} 次）`,
+    });
+  }
+
   private async triggerReload(actor: TabActor, reason: string): Promise<void> {
     const convId = actor.convId || actor.boundConvId;
     if (convId) this.store.recordReload(convId, reason, Date.now());
@@ -1680,8 +1741,14 @@ export class GwkEngine extends EventEmitter {
     actor.netArmed = false;
     actor.skeletonSinceMs = 0;
     actor.viewBlockedSinceMs = 0;
+    actor.lastWakeKickAt = 0;
+    actor.wakeAttempts = 0;
     this.audit({ convId, category: "health", action: "tab.reload", outcome: "ok", summary: `已自动刷新标签页（原因：${reason}）` });
     await actor.session.send("Page.reload").catch(() => {});
+    await Promise.all([
+      actor.session.send("Emulation.setFocusEmulationEnabled", { enabled: true }, 3000).catch(() => {}),
+      actor.session.send("Page.setWebLifecycleState", { state: "active" }, 3000).catch(() => {}),
+    ]);
   }
 
   private async escalate(convId: string, code: string, summary: string): Promise<void> {

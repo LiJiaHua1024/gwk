@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_MODULES } from "../src/shared/modules.js";
 import { DEFAULT_THRESHOLDS } from "../src/core/config.js";
-import { evaluateHealthReload, planDriftRecovery } from "../src/modules/health.js";
+import { evaluateHealthReload, planDriftRecovery, shouldWakeViewBlocked } from "../src/modules/health.js";
 import { FocusLease } from "../src/cdp/focus-lease.js";
 
 const baseInput = () => ({
@@ -43,6 +43,56 @@ test("evaluateHealthReload: skeleton reload obeys hourly budget and cooldown", (
   });
   assert.equal(exhausted.shouldReload, false);
   assert.equal(exhausted.budgetExhausted, true);
+});
+
+test("evaluateHealthReload: dead-stream and silent-busy skip unhydrated view-blocked or zero-response tabs", () => {
+  const unhydrated = {
+    ...baseInput(),
+    busy: true,
+    taskMode: false,
+    viewBlockedReason: "history-empty",
+    viewBlockedSinceMs: 10 * 60_000 - 120_000,
+    responses: 0,
+    silentMs: 20 * 60_000,
+  };
+  assert.equal(evaluateHealthReload(unhydrated).shouldReload, false);
+  assert.equal(evaluateHealthReload({ ...unhydrated, viewBlockedReason: null }).shouldReload, false);
+  assert.deepEqual(evaluateHealthReload({ ...baseInput(), responses: 2 }), { shouldReload: true, reason: "net-stall" });
+});
+
+test("shouldWakeViewBlocked: wakes stalled shell states with exponential backoff and attempt cap", () => {
+  assert.equal(
+    shouldWakeViewBlocked({ viewBlockedReason: "history-empty", viewBlockedSinceMs: 1000, nowMs: 5000 }),
+    false,
+  );
+  assert.equal(
+    shouldWakeViewBlocked({ viewBlockedReason: "history-empty", viewBlockedSinceMs: 1000, nowMs: 11_000 }),
+    true,
+  );
+  assert.equal(
+    shouldWakeViewBlocked({ viewBlockedReason: "load-error-visible", viewBlockedSinceMs: 1000, nowMs: 60_000 }),
+    false,
+  );
+  assert.equal(
+    shouldWakeViewBlocked({ viewBlockedReason: "history-empty", viewBlockedSinceMs: 0, nowMs: 100_000, lastWakeAt: 80_000, wakeAttempts: 1 }),
+    false,
+  );
+  assert.equal(
+    shouldWakeViewBlocked({ viewBlockedReason: "history-empty", viewBlockedSinceMs: 1000, nowMs: 126_000, lastWakeAt: 80_000, wakeAttempts: 1 }),
+    true,
+  );
+  assert.equal(
+    shouldWakeViewBlocked({ viewBlockedReason: "history-empty", viewBlockedSinceMs: 1000, nowMs: 160_000, lastWakeAt: 80_000, wakeAttempts: 2 }),
+    false,
+  );
+  assert.equal(
+    shouldWakeViewBlocked({ viewBlockedReason: "history-empty", viewBlockedSinceMs: 1000, nowMs: 171_000, lastWakeAt: 80_000, wakeAttempts: 2 }),
+    true,
+  );
+  assert.equal(
+    shouldWakeViewBlocked({ viewBlockedReason: "history-empty", viewBlockedSinceMs: 1000, nowMs: 900_000, lastWakeAt: 100_000, wakeAttempts: 4 }),
+    false,
+  );
 });
 
 test("evaluateHealthReload: view-blocked reload skips actively busy tabs", () => {

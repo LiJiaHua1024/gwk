@@ -22,7 +22,43 @@ export interface HealthInput {
   skeletonSinceMs: number;
   viewBlockedReason: string | null;
   viewBlockedSinceMs: number;
+  responses?: number;
   recentReloadTs: number[];
+}
+
+const WAKEABLE_VIEW_BLOCKS = new Set(["history-empty", "history-missing-or-ambiguous", "document-loading"]);
+
+/**
+ * Decides whether a tab stuck in an unhydrated shell should receive a non-destructive
+ * CDP compositor/lifecycle wake before any reload is considered.
+ */
+export function shouldWakeViewBlocked({
+  viewBlockedReason,
+  viewBlockedSinceMs,
+  nowMs,
+  lastWakeAt = 0,
+  wakeAttempts = 0,
+  initialDelayMs = 10_000,
+  baseCooldownMs = 45_000,
+  maxAttempts = 4,
+}: {
+  viewBlockedReason: string | null;
+  viewBlockedSinceMs: number;
+  nowMs: number;
+  lastWakeAt?: number;
+  wakeAttempts?: number;
+  initialDelayMs?: number;
+  baseCooldownMs?: number;
+  maxAttempts?: number;
+}): boolean {
+  if (!viewBlockedReason || !WAKEABLE_VIEW_BLOCKS.has(viewBlockedReason)) return false;
+  if (viewBlockedSinceMs <= 0 || nowMs - viewBlockedSinceMs < initialDelayMs) return false;
+  if (wakeAttempts >= maxAttempts) return false;
+  if (lastWakeAt > 0) {
+    const cooldown = Math.min(300_000, baseCooldownMs * 2 ** Math.max(0, wakeAttempts - 1));
+    if (nowMs - lastWakeAt < cooldown) return false;
+  }
+  return true;
 }
 
 export function canReload(recentReloadTs: number[], nowMs: number, maxPerHour: number, cooldownMin: number): { allowed: boolean; reason?: string } {
@@ -69,8 +105,9 @@ export function evaluateHealthReload(input: HealthInput): ReloadDecision {
     return { shouldReload: true, reason: `view-blocked:${input.viewBlockedReason}` };
   }
 
-  // Computer-use task pages (<crust-task>) run long cloud actions with zero open stream requests.
-  if (!input.taskMode && input.busy) {
+  // Computer-use / task pages run long cloud actions with zero open stream requests,
+  // and unhydrated view-blocked shells must never be misdiagnosed as dead chat streams.
+  if (!input.taskMode && input.busy && !input.viewBlockedReason && (input.responses === undefined || input.responses > 0)) {
     if (
       enabled["health.netStallReload"] &&
       thresholds.netStallMin > 0 &&
