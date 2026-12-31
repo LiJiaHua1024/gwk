@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   FileCode2,
@@ -9,7 +9,7 @@ import {
   Stethoscope,
   Sun,
 } from "lucide-react";
-import { useDaemonStream } from "./api";
+import { useDaemonStream, type NotifyKind } from "./api";
 import { OverviewView } from "./views/OverviewView";
 import { ConversationView } from "./views/ConversationView";
 import { ModulesView } from "./views/ModulesView";
@@ -28,10 +28,25 @@ const PAGE_META: Record<Page, string> = {
   diagnostics: "诊断",
 };
 
+function parseHash(): { page: Page; convId: string | null } {
+  const h = window.location.hash.replace(/^#/, "");
+  if (h.startsWith("conv/")) {
+    const id = decodeURIComponent(h.slice(5)).trim();
+    if (id) return { page: "conversation", convId: id };
+  }
+  if (h === "modules" || h === "protocols" || h === "audit" || h === "diagnostics") {
+    return { page: h, convId: null };
+  }
+  return { page: "overview", convId: null };
+}
+
 export function App() {
   const { snapshot, connected, error, reload } = useDaemonStream();
-  const [page, setPage] = useState<Page>("overview");
-  const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
+  const initial = parseHash();
+  const [page, setPage] = useState<Page>(initial.page);
+  const [selectedConvId, setSelectedConvId] = useState<string | null>(initial.convId);
+  const [toast, setToast] = useState<{ text: string; kind: NotifyKind } | null>(null);
+  const toastTimer = useRef<number | null>(null);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const saved = localStorage.getItem("gwk-theme");
     if (saved === "light" || saved === "dark") return saved;
@@ -43,9 +58,26 @@ export function App() {
     localStorage.setItem("gwk-theme", theme);
   }, [theme]);
 
-  const openConv = (id: string) => {
-    setSelectedConvId(id);
-    setPage("conversation");
+  useEffect(() => {
+    const onHash = () => {
+      const next = parseHash();
+      setPage(next.page);
+      setSelectedConvId(next.convId);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  const notify = useCallback((text: string, kind: NotifyKind = "ok") => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    setToast({ text, kind });
+    toastTimer.current = window.setTimeout(() => setToast(null), kind === "error" ? 4000 : 2400);
+  }, []);
+
+  const navigate = (nextPage: Page, convId: string | null = null) => {
+    setPage(nextPage);
+    setSelectedConvId(convId);
+    window.location.hash = nextPage === "conversation" && convId ? `conv/${encodeURIComponent(convId)}` : nextPage;
   };
 
   const navItems: { id: Page; label: string; icon: React.ReactNode }[] = [
@@ -72,7 +104,7 @@ export function App() {
           <button
             key={item.id}
             className={`nav-item ${activeNav === item.id ? "active" : ""}`}
-            onClick={() => setPage(item.id)}
+            onClick={() => navigate(item.id)}
           >
             {item.icon}
             <span>{item.label}</span>
@@ -107,6 +139,7 @@ export function App() {
             <button
               className="btn btn-icon"
               title="切换主题"
+              aria-label="切换主题"
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
             >
               {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
@@ -122,29 +155,38 @@ export function App() {
           )}
 
           {page === "overview" && snapshot && (
-            <OverviewView snapshot={snapshot} onInspect={openConv} onReload={reload} />
+            <OverviewView snapshot={snapshot} onInspect={(id) => navigate("conversation", id)} onReload={reload} notify={notify} />
           )}
 
           {page === "conversation" && snapshot && (
             <ConversationView
               snapshot={snapshot}
               conv={selectedConv}
-              onBack={() => setPage("overview")}
+              onBack={() => navigate("overview")}
               onReload={reload}
+              notify={notify}
             />
           )}
 
           {page === "modules" && snapshot && (
-            <ModulesView snapshot={snapshot} onReload={reload} />
+            <ModulesView snapshot={snapshot} onReload={reload} notify={notify} />
           )}
 
-          {page === "protocols" && <ProtocolsView />}
+          {page === "protocols" && (
+            <ProtocolsView configVersion={JSON.stringify(snapshot?.config.modules || {}) + JSON.stringify(snapshot?.config.supervision || {})} notify={notify} />
+          )}
 
-          {page === "audit" && snapshot && <AuditView initialItems={snapshot.recentAudit} />}
+          {page === "audit" && snapshot && <AuditView initialItems={snapshot.recentAudit} notify={notify} />}
 
-          {page === "diagnostics" && snapshot && <DiagnosticsView snapshot={snapshot} />}
+          {page === "diagnostics" && snapshot && <DiagnosticsView snapshot={snapshot} notify={notify} />}
         </main>
       </div>
+
+      {toast && (
+        <div className={`snackbar ${toast.kind === "error" ? "error" : ""}`} role="status" aria-live="polite">
+          {toast.text}
+        </div>
+      )}
     </div>
   );
 }

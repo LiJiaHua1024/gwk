@@ -1,19 +1,19 @@
 import React, { useState } from "react";
 import { Pause, Pin, Play, RefreshCw, Star, ExternalLink } from "lucide-react";
-import { apiRequest } from "../api";
+import { apiRequest, type NotifyFn } from "../api";
 import type { ConversationRuntime, DaemonSnapshot } from "../../../shared/types";
 
-function statusMeta(s: ConversationRuntime["status"]): { label: string; cls: string; exceptional: boolean } {
+function statusMeta(s: ConversationRuntime["status"]): { label: string; cls: string } {
   switch (s) {
-    case "busy": return { label: "运行中", cls: "tag-task", exceptional: true };
-    case "waiting_allow": return { label: "待批准", cls: "tag-pin", exceptional: true };
-    case "uncertain": return { label: "待确认", cls: "tag-error", exceptional: true };
-    case "login_lost": return { label: "需登录", cls: "tag-error", exceptional: true };
-    case "view_blocked": return { label: "视图受阻", cls: "tag-pin", exceptional: true };
-    case "reloading": return { label: "重载中", cls: "tag-pin", exceptional: true };
-    case "paused": return { label: "已暂停", cls: "", exceptional: true };
-    case "closed": return { label: "未打开", cls: "", exceptional: false };
-    default: return { label: "空闲", cls: "tag-ok", exceptional: false };
+    case "busy": return { label: "运行中", cls: "tag-task" };
+    case "waiting_allow": return { label: "待批准", cls: "tag-pin" };
+    case "uncertain": return { label: "待确认", cls: "tag-error" };
+    case "login_lost": return { label: "需登录", cls: "tag-error" };
+    case "view_blocked": return { label: "视图受阻", cls: "tag-pin" };
+    case "reloading": return { label: "重载中", cls: "tag-pin" };
+    case "paused": return { label: "已暂停", cls: "" };
+    case "closed": return { label: "未打开", cls: "" };
+    default: return { label: "空闲", cls: "tag-ok" };
   }
 }
 
@@ -33,12 +33,15 @@ export function OverviewView({
   snapshot,
   onInspect,
   onReload,
+  notify,
 }: {
   snapshot: DaemonSnapshot;
   onInspect: (id: string) => void;
   onReload: () => void;
+  notify: NotifyFn;
 }) {
   const [showAllClosed, setShowAllClosed] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const openConvs = snapshot.conversations.filter((c) => c.open);
   const closedConvs = snapshot.conversations.filter((c) => !c.open);
   const visibleClosed = showAllClosed ? closedConvs : closedConvs.slice(0, 10);
@@ -48,9 +51,17 @@ export function OverviewView({
   const supervisedOn = snapshot.config.modules["supervision.llmClassifier"] || snapshot.config.modules["supervision.manager"];
   const budgetPct = Math.min(100, Math.round((snapshot.openTabs / Math.max(1, snapshot.maxOpenTabs)) * 100));
 
-  const patchConv = async (id: string, body: Record<string, unknown>) => {
-    await apiRequest(`/api/conversations/${id}`, { method: "PATCH", body: JSON.stringify(body) });
-    onReload();
+  const run = async (key: string, fn: () => Promise<unknown>, okMsg: string) => {
+    setBusyKey(key);
+    try {
+      await fn();
+      notify(okMsg);
+      onReload();
+    } catch (e) {
+      notify(String((e as Error)?.message || e), "error");
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   return (
@@ -83,11 +94,11 @@ export function OverviewView({
       <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>已打开（{openConvs.length}）</h2>
-          <button className="btn" onClick={onReload}><RefreshCw size={14} /> 刷新</button>
+          <button className="btn" onClick={() => { onReload(); notify("已刷新状态"); }}><RefreshCw size={14} /> 刷新</button>
         </div>
 
         {openConvs.length === 0 ? (
-          <div className="card" style={{ color: "var(--md-on-surface-variant)" }}>
+          <div className="card empty-line">
             暂无已打开会话
           </div>
         ) : (
@@ -144,13 +155,39 @@ export function OverviewView({
                   </div>
 
                   <div className="conv-actions" onClick={(e) => e.stopPropagation()}>
-                    <button className="btn" onClick={() => void patchConv(c.id, { paused: !c.paused })}>
+                    <button
+                      className="btn"
+                      disabled={busyKey === `pause:${c.id}`}
+                      onClick={() => void run(
+                        `pause:${c.id}`,
+                        () => apiRequest(`/api/conversations/${c.id}`, { method: "PATCH", body: JSON.stringify({ paused: !c.paused }) }),
+                        c.paused ? "已恢复接管" : "已暂停接管",
+                      )}
+                    >
                       {c.paused ? <><Play size={13} /> 恢复</> : <><Pause size={13} /> 暂停</>}
                     </button>
-                    <button className="btn btn-icon" title="常驻监控" onClick={() => void patchConv(c.id, { pinWatch: !c.pinWatch })}>
+                    <button
+                      className="btn btn-icon"
+                      title={c.pinWatch ? "取消常驻" : "设为常驻"}
+                      disabled={busyKey === `pin:${c.id}`}
+                      onClick={() => void run(
+                        `pin:${c.id}`,
+                        () => apiRequest(`/api/conversations/${c.id}`, { method: "PATCH", body: JSON.stringify({ pinWatch: !c.pinWatch }) }),
+                        c.pinWatch ? "已取消常驻监控" : "已设为常驻监控",
+                      )}
+                    >
                       <Star size={14} fill={c.pinWatch ? "currentColor" : "none"} />
                     </button>
-                    <button className="btn btn-icon" title="刷新" onClick={() => void apiRequest(`/api/conversations/${c.id}/reload`, { method: "POST" }).then(onReload)}>
+                    <button
+                      className="btn btn-icon"
+                      title="刷新标签页"
+                      disabled={busyKey === `reload:${c.id}`}
+                      onClick={() => void run(
+                        `reload:${c.id}`,
+                        () => apiRequest(`/api/conversations/${c.id}/reload`, { method: "POST" }),
+                        "已触发标签页重载",
+                      )}
+                    >
                       <RefreshCw size={14} />
                     </button>
                   </div>
@@ -164,43 +201,62 @@ export function OverviewView({
       {closedConvs.length > 0 && (
         <section className="card">
           <h2 style={{ margin: "0 0 10px", fontSize: 16, fontWeight: 600 }}>未打开（{closedConvs.length}）</h2>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>会话</th>
-                <th>模式</th>
-                <th>时间</th>
-                <th style={{ width: 120 }}>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleClosed.map((c) => (
-                <tr key={c.id}>
-                  <td className="title-cell" title={c.title}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }}>{c.title}</span>
-                      {c.pinned && <span className="tag tag-pin"><Pin size={11} /> 置顶</span>}
-                      {c.pinWatch && <span className="tag tag-pin"><Star size={11} fill="currentColor" /> 常驻</span>}
-                    </div>
-                  </td>
-                  <td className="nowrap-cell"><span className={`tag ${modeClass(c.mode)}`}>{modeLabel(c.mode)}</span></td>
-                  <td className="nowrap-cell" style={{ color: "var(--md-on-surface-variant)", fontVariantNumeric: "tabular-nums" }} title={new Date(c.updatedAt).toLocaleString()}>
-                    {shortTime(c.updatedAt)}
-                  </td>
-                  <td className="actions-cell">
-                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                      <button className="btn" onClick={() => void apiRequest(`/api/conversations/${c.id}/open`, { method: "POST" }).then(onReload)}>
-                        <ExternalLink size={13} /> 打开
-                      </button>
-                      <button className="btn btn-icon" title="常驻监控" onClick={() => void patchConv(c.id, { pinWatch: !c.pinWatch })}>
-                        <Star size={14} fill={c.pinWatch ? "currentColor" : "none"} />
-                      </button>
-                    </div>
-                  </td>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>会话</th>
+                  <th>模式</th>
+                  <th>时间</th>
+                  <th style={{ width: 120 }}>操作</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {visibleClosed.map((c) => (
+                  <tr key={c.id}>
+                    <td className="title-cell" title={c.title}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }}>{c.title}</span>
+                        {c.pinned && <span className="tag tag-pin"><Pin size={11} /> 置顶</span>}
+                        {c.pinWatch && <span className="tag tag-pin"><Star size={11} fill="currentColor" /> 常驻</span>}
+                      </div>
+                    </td>
+                    <td className="nowrap-cell"><span className={`tag ${modeClass(c.mode)}`}>{modeLabel(c.mode)}</span></td>
+                    <td className="nowrap-cell" style={{ color: "var(--md-on-surface-variant)", fontVariantNumeric: "tabular-nums" }} title={new Date(c.updatedAt).toLocaleString()}>
+                      {shortTime(c.updatedAt)}
+                    </td>
+                    <td className="actions-cell">
+                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <button
+                          className="btn"
+                          disabled={busyKey === `open:${c.id}`}
+                          onClick={() => void run(
+                            `open:${c.id}`,
+                            () => apiRequest(`/api/conversations/${c.id}/open`, { method: "POST" }),
+                            "已打开标签页",
+                          )}
+                        >
+                          <ExternalLink size={13} /> 打开
+                        </button>
+                        <button
+                          className="btn btn-icon"
+                          title={c.pinWatch ? "取消常驻" : "设为常驻"}
+                          disabled={busyKey === `pin:${c.id}`}
+                          onClick={() => void run(
+                            `pin:${c.id}`,
+                            () => apiRequest(`/api/conversations/${c.id}`, { method: "PATCH", body: JSON.stringify({ pinWatch: !c.pinWatch }) }),
+                            c.pinWatch ? "已取消常驻监控" : "已设为常驻监控",
+                          )}
+                        >
+                          <Star size={14} fill={c.pinWatch ? "currentColor" : "none"} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           {closedConvs.length > 10 && (
             <div style={{ marginTop: 12, display: "flex", justifyContent: "center" }}>
               <button className="btn" onClick={() => setShowAllClosed((v) => !v)}>

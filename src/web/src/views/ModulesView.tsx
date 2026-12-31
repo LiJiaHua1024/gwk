@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Save } from "lucide-react";
-import { apiRequest } from "../api";
+import { apiRequest, type NotifyFn } from "../api";
 import { MODULE_DEFINITIONS } from "../../../shared/modules";
 import type { DaemonSnapshot, GwkThresholds, ModuleGroup, ModuleId } from "../../../shared/types";
 
@@ -41,38 +41,54 @@ const THRESHOLD_LABELS: Record<keyof GwkThresholds, string> = {
   reconcileIntervalMs: "对账间隔 (ms)",
 };
 
-export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; onReload: () => void }) {
+export function ModulesView({ snapshot, onReload, notify }: { snapshot: DaemonSnapshot; onReload: () => void; notify: NotifyFn }) {
   const [thresholds, setThresholds] = useState<GwkThresholds>({ ...snapshot.config.thresholds });
   const [supervision, setSupervision] = useState({ ...snapshot.config.supervision });
   const [continueText, setContinueText] = useState(snapshot.config.continueText);
   const [driveBusFolder, setDriveBusFolder] = useState(snapshot.config.driveBusFolder);
   const [driveBusGrantText, setDriveBusGrantText] = useState(snapshot.config.driveBusGrantText);
   const [extraErrors, setExtraErrors] = useState(snapshot.config.errorPatterns.join("\n"));
-  const [savedMsg, setSavedMsg] = useState("");
+  const [toggling, setToggling] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  const toggleModule = async (id: ModuleId, enabled: boolean) => {
-    await apiRequest(`/api/modules/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      body: JSON.stringify({ enabled }),
-    });
-    onReload();
+  const toggleModule = async (id: ModuleId, title: string, enabled: boolean) => {
+    if (toggling) return;
+    setToggling(id);
+    try {
+      await apiRequest(`/api/modules/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      });
+      notify(`${title}${enabled ? "已开启" : "已关闭"}`);
+      onReload();
+    } catch (e) {
+      notify(`切换失败：${String((e as Error)?.message || e)}`, "error");
+    } finally {
+      setToggling(null);
+    }
   };
 
   const saveSettings = async () => {
-    await apiRequest("/api/config", {
-      method: "PUT",
-      body: JSON.stringify({
-        thresholds,
-        continueText,
-        driveBusFolder,
-        driveBusGrantText,
-        errorPatterns: extraErrors.split("\n").map((s) => s.trim()).filter(Boolean),
-        supervision,
-      }),
-    });
-    setSavedMsg("已保存并热生效");
-    setTimeout(() => setSavedMsg(""), 2500);
-    onReload();
+    setSaving(true);
+    try {
+      await apiRequest("/api/config", {
+        method: "PUT",
+        body: JSON.stringify({
+          thresholds,
+          continueText,
+          driveBusFolder,
+          driveBusGrantText,
+          errorPatterns: extraErrors.split("\n").map((s) => s.trim()).filter(Boolean),
+          supervision,
+        }),
+      });
+      notify("配置已保存并生效");
+      onReload();
+    } catch (e) {
+      notify(`保存失败：${String((e as Error)?.message || e)}`, "error");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const groups: ModuleGroup[] = ["health", "discovery", "approval", "continue", "sandbox", "supervision"];
@@ -85,7 +101,7 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
           <section key={g} className="card">
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
               <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>{GROUP_TITLES[g]}</h2>
-              {g === "supervision" && <span className="chip chip-purple">需配置服务</span>}
+              {g === "supervision" && <span className="tag tag-chat">需配置服务</span>}
             </div>
             <div className="module-grid">
               {mods.map((m) => {
@@ -98,8 +114,9 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
                       role="switch"
                       aria-checked={on}
                       aria-label={m.title}
+                      disabled={toggling === m.id}
                       className={`md-switch ${on ? "on" : ""}`}
-                      onClick={() => void toggleModule(m.id, !on)}
+                      onClick={() => void toggleModule(m.id, m.title, !on)}
                     />
                   </div>
                 );
@@ -112,12 +129,9 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>阈值与服务</h2>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            {savedMsg && <span className="chip chip-success">{savedMsg}</span>}
-            <button className="btn btn-primary" onClick={() => void saveSettings()}>
-              <Save size={14} /> 保存
-            </button>
-          </div>
+          <button className="btn btn-primary" disabled={saving} onClick={() => void saveSettings()}>
+            <Save size={14} /> {saving ? "保存中" : "保存"}
+          </button>
         </div>
 
         <div className="form-grid">
@@ -128,8 +142,8 @@ export function ModulesView({ snapshot, onReload }: { snapshot: DaemonSnapshot; 
                 className="input mono"
                 type="number"
                 min={0}
-                value={thresholds[k]}
-                onChange={(e) => setThresholds((prev) => ({ ...prev, [k]: Number(e.target.value) }))}
+                value={Number.isFinite(thresholds[k]) ? thresholds[k] : 0}
+                onChange={(e) => setThresholds((prev) => ({ ...prev, [k]: Math.max(0, Number(e.target.value) || 0) }))}
               />
             </div>
           ))}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Check, Copy, Play } from "lucide-react";
-import { apiRequest } from "../api";
+import { apiRequest, copyText, type NotifyFn } from "../api";
 import type { SentinelRequest } from "../../../shared/types";
 
 interface PromptBundle {
@@ -17,18 +17,24 @@ interface PromptBundle {
   classifierPrompt: string;
 }
 
-export function ProtocolsView() {
+export function ProtocolsView({ configVersion, notify }: { configVersion: string; notify: NotifyFn }) {
   const [prompts, setPrompts] = useState<PromptBundle | null>(null);
   const [target, setTarget] = useState<"instructions" | "memory">("instructions");
   const [lang, setLang] = useState<"zh" | "en">("zh");
   const [copied, setCopied] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [sample, setSample] = useState(
     "本轮已跑满 120 步上限，剩余验证尚未完成。\n\n```text\n示例里提到 <<<GW_REQ:DISK_CLEANUP>>> 不会被触发\n```\n> 引用中的 <<<GW_REQ:HELP: 测试>>> 也不会被触发\n\n<<<GW_REQ:CONTINUE>>>",
   );
   const [parsed, setParsed] = useState<SentinelRequest[]>([]);
 
   useEffect(() => {
-    apiRequest<PromptBundle>("/api/prompts").then(setPrompts).catch(() => {});
+    apiRequest<PromptBundle>("/api/prompts")
+      .then(setPrompts)
+      .catch((e) => notify(`加载协议失败：${String(e?.message || e)}`, "error"));
+  }, [configVersion, notify]);
+
+  useEffect(() => {
     apiRequest<{ requests: SentinelRequest[] }>("/api/sentinel/test", {
       method: "POST",
       body: JSON.stringify({ text: sample }),
@@ -49,19 +55,32 @@ export function ProtocolsView() {
       ? "打开 Gemini Work 对话直接发送"
       : "Send directly in a Gemini Work chat");
 
-  const copy = () => {
+  const copy = async () => {
     if (!currentText) return;
-    void navigator.clipboard.writeText(currentText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1600);
+    const ok = await copyText(currentText);
+    if (ok) {
+      setCopied(true);
+      notify(target === "instructions" ? "已复制自定义指令" : "已复制全局记忆指令");
+      window.setTimeout(() => setCopied(false), 1800);
+    } else {
+      notify("浏览器拒绝复制，请手动选中复制", "error");
+    }
   };
 
   const runTest = async () => {
-    const res = await apiRequest<{ requests: SentinelRequest[] }>("/api/sentinel/test", {
-      method: "POST",
-      body: JSON.stringify({ text: sample }),
-    });
-    setParsed(res.requests);
+    setTesting(true);
+    try {
+      const res = await apiRequest<{ requests: SentinelRequest[] }>("/api/sentinel/test", {
+        method: "POST",
+        body: JSON.stringify({ text: sample }),
+      });
+      setParsed(res.requests);
+      notify(`解析完成（命中 ${res.requests.length} 条）`);
+    } catch (e) {
+      notify(`解析失败：${String((e as Error)?.message || e)}`, "error");
+    } finally {
+      setTesting(false);
+    }
   };
 
   return (
@@ -103,7 +122,7 @@ export function ProtocolsView() {
             </div>
           </div>
 
-          <button className="btn btn-primary" disabled={!currentText} onClick={copy}>
+          <button className="btn btn-primary" disabled={!currentText} onClick={() => void copy()}>
             {copied ? <><Check size={14} /> 已复制</> : <><Copy size={14} /> 复制</>}
           </button>
         </div>
@@ -127,7 +146,9 @@ export function ProtocolsView() {
         <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 14 }}>
           <textarea className="textarea mono" style={{ minHeight: 140 }} value={sample} onChange={(e) => setSample(e.target.value)} />
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
-            <button className="btn" onClick={() => void runTest()}><Play size={14} /> 运行</button>
+            <button className="btn" disabled={testing} onClick={() => void runTest()}>
+              <Play size={14} /> {testing ? "运行中" : "运行"}
+            </button>
           </div>
           <pre className="code-box mono">{JSON.stringify(parsed, null, 2)}</pre>
         </div>
