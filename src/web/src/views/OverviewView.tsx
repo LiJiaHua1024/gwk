@@ -52,6 +52,7 @@ export function OverviewView({
   const uncertainCount = snapshot.conversations.filter((c) => c.status === "uncertain" || c.status === "login_lost").length;
   const supervisedOn = snapshot.config.modules["supervision.llmClassifier"] || snapshot.config.modules["supervision.manager"];
   const budgetPct = Math.min(100, Math.round((snapshot.openTabs / Math.max(1, snapshot.maxOpenTabs)) * 100));
+  const overCap = snapshot.openTabs > snapshot.maxOpenTabs;
 
   const run = async (key: string, fn: () => Promise<unknown>, okMsg: string) => {
     setBusyKey(key);
@@ -92,8 +93,23 @@ export function OverviewView({
       <div className="kpi-grid">
         <div className="card-tonal">
           <div className="kpi-label">标签页</div>
-          <div className="kpi-value">{snapshot.openTabs} <span style={{ fontSize: 16, fontWeight: 400, color: "var(--md-on-surface-variant)" }}>/ {snapshot.maxOpenTabs}</span></div>
-          <div className="progress-track"><div className="progress-fill" style={{ width: `${budgetPct}%` }} /></div>
+          <div className="kpi-value" style={overCap ? { color: "var(--md-warning)" } : undefined}>
+            {overCap ? (
+              snapshot.openTabs
+            ) : (
+              <>
+                {snapshot.openTabs} <span style={{ fontSize: 16, fontWeight: 400, color: "var(--md-on-surface-variant)" }}>/ {snapshot.maxOpenTabs}</span>
+              </>
+            )}
+          </div>
+          <div className="progress-track">
+            <div className="progress-fill" style={{ width: `${budgetPct}%`, background: overCap ? "var(--md-warning)" : undefined }} />
+          </div>
+          {overCap && (
+            <div className="kpi-sub" style={{ color: "var(--md-warning)" }}>
+              超出上限 {snapshot.maxOpenTabs}（+{snapshot.openTabs - snapshot.maxOpenTabs}）
+            </div>
+          )}
         </div>
         <div className="card-tonal">
           <div className="kpi-label">自动批准</div>

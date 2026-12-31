@@ -134,16 +134,18 @@ export function planDiscovery({
     const recentItems = sidebarItems.filter((i) => !i.pinned);
     const topRecent = recentItems.slice(0, thresholds.topWindow);
 
+    const slotsLeft = () => (memoryReclaimEnabled ? Math.max(0, maxOpenTabs - openDistinctCount - openItems.length) : thresholds.maxOpensPerCycle);
+
     for (const item of sidebarItems) {
+      if (slotsLeft() <= 0) break;
       if (pinWatchIds.has(item.id)) trySchedule(item, "pin_watch");
     }
 
     // Live Gemini sidebar shows progress_activity on currently running conversations, including pinned ones!
     for (const item of sidebarItems) {
+      if (slotsLeft() <= 0) break;
       if (item.pinned && item.running) trySchedule(item, "pinned_running");
     }
-
-    const slotsLeft = () => (memoryReclaimEnabled ? Math.max(0, maxOpenTabs - openDistinctCount - openItems.length) : thresholds.maxOpensPerCycle);
 
     // Reopen previously closed conversations that moved back near the top after cooldown.
     for (const item of topRecent) {

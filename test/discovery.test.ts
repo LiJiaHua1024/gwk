@@ -96,3 +96,29 @@ test("planDiscovery: opens pinned conversations displaying live running spinner 
   });
   assert.deepEqual(plan.openItems.map((i) => ({ id: i.id, reason: i.reason })), [{ id: "p-run", reason: "pinned_running" }]);
 });
+
+test("planDiscovery: does not exceed maxOpenTabs for pinWatch or pinned_running when slots are full", () => {
+  const sidebar: SidebarItem[] = [
+    { id: "c1", title: "Open 1", href: "/app/c1", pinned: false },
+    { id: "c2", title: "Open 2", href: "/app/c2", pinned: false },
+    { id: "p-watch", title: "Watch Pin", href: "/app/p-watch", pinned: true },
+    { id: "p-run", title: "Running Pin", href: "/app/p-run", pinned: true, running: true },
+  ];
+  const plan = planDiscovery({
+    sidebarItems: sidebar,
+    targets: [
+      { id: "t1", url: "https://gemini.google.com/app/c1" },
+      { id: "t2", url: "https://gemini.google.com/app/c2" },
+    ],
+    tabInfos: new Map(),
+    pinWatchIds: new Set(["p-watch"]),
+    autoOpenEnabled: true,
+    memoryReclaimEnabled: true,
+    dedupeEnabled: true,
+    state: emptyDiscoveryState(),
+    thresholds: { ...DEFAULT_THRESHOLDS, maxOpenTabs: 2, pinnedProbeIntervalSec: 0 },
+    nowMs: 10_000,
+    convOf,
+  });
+  assert.equal(plan.openItems.length, 0);
+});
