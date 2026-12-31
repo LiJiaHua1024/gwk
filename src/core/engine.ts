@@ -97,6 +97,8 @@ interface TabActor {
   lastMemAt: number;
   lastShotAt: number;
   probedMode: { mode: ConversationMode; reason: string; items: string[]; unloaded: boolean; at: number } | null;
+  detectedMode?: ConversationMode;
+  detectedModeReason?: string;
   runtime: ConversationRuntime | null;
   unsubNet: (() => void)[];
 }
@@ -461,7 +463,28 @@ export class GwkEngine extends EventEmitter {
         hasMem = true;
       }
       if (actor.convId && actor.runtime) {
-        convMap.set(actor.convId, actor.runtime);
+        const base = convMap.get(actor.convId);
+        if (base) {
+          convMap.set(actor.convId, {
+            ...actor.runtime,
+            pinned: base.pinned,
+            pinWatch: base.pinWatch,
+            paused: base.paused,
+            modeOverride: base.modeOverride,
+            mode: base.modeOverride ?? actor.detectedMode ?? actor.runtime.mode,
+            modeReason: base.modeOverride ? "manual-override" : (actor.detectedModeReason ?? actor.runtime.modeReason),
+            overrides: base.overrides,
+            goal: base.goal,
+            effectiveModules: base.effectiveModules,
+            status: base.paused
+              ? "paused"
+              : actor.runtime.status === "paused"
+              ? (actor.runtime.loginLost ? "login_lost" : actor.runtime.pendingAllows > 0 ? "waiting_allow" : actor.runtime.busy ? "busy" : "ok")
+              : actor.runtime.status,
+          });
+        } else {
+          convMap.set(actor.convId, actor.runtime);
+        }
       }
     }
     const conversations = [...convMap.values()].sort((a, b) =>
@@ -804,8 +827,12 @@ export class GwkEngine extends EventEmitter {
     // Evaluate health self-healing reloads (NEVER gated behind supervision!).
     // Note: dead-stream exemption uses strictly <crust-task> (snap.taskMode), NOT general Task chat mode!
     const recentReloads = this.store.getReloadTimestamps(convId, nowMs - 3600_000);
-    const effectiveMode: ConversationMode = meta?.modeOverride ?? (snap.mode !== "unknown" ? snap.mode : (actor.probedMode?.mode ?? "unknown"));
-    const effectiveModeReason = meta?.modeOverride ? "manual-override" : (snap.mode !== "unknown" ? snap.modeReason : (actor.probedMode?.reason ?? snap.modeReason));
+    const detectedMode: ConversationMode = snap.mode !== "unknown" ? snap.mode : (actor.probedMode?.mode ?? "unknown");
+    const detectedModeReason = snap.mode !== "unknown" ? snap.modeReason : (actor.probedMode?.reason ?? snap.modeReason);
+    actor.detectedMode = detectedMode;
+    actor.detectedModeReason = detectedModeReason;
+    const effectiveMode: ConversationMode = meta?.modeOverride ?? detectedMode;
+    const effectiveModeReason = meta?.modeOverride ? "manual-override" : detectedModeReason;
     const effectiveTaskMode = meta?.modeOverride === "chat" ? false : snap.taskMode;
     const reloadDecision = evaluateHealthReload({
       enabled: eff,

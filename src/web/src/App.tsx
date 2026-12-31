@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  AlertCircle,
+  CheckCircle2,
   FileCode2,
   LayoutDashboard,
   Moon,
@@ -41,7 +43,7 @@ function parseHash(): { page: Page; convId: string | null } {
 }
 
 export function App() {
-  const { snapshot, connected, error, reload } = useDaemonStream();
+  const { snapshot, connected, error, reload, patchSnapshot, beginOptimistic } = useDaemonStream();
   const initial = parseHash();
   const [page, setPage] = useState<Page>(initial.page);
   const [selectedConvId, setSelectedConvId] = useState<string | null>(initial.convId);
@@ -123,6 +125,12 @@ export function App() {
         <header className="top-bar">
           <div className="top-title">{PAGE_META[page]}</div>
           <div className="top-pills">
+            {toast && (
+              <div className={`snackbar ${toast.kind === "error" ? "error" : ""}`} role="status" aria-live="polite">
+                {toast.kind === "error" ? <AlertCircle size={15} /> : <CheckCircle2 size={15} />}
+                <span>{toast.text}</span>
+              </div>
+            )}
             {!snapshot?.cdpConnected && (
               <span className="chip chip-error">CDP 离线</span>
             )}
@@ -155,7 +163,7 @@ export function App() {
           )}
 
           {page === "overview" && snapshot && (
-            <OverviewView snapshot={snapshot} onInspect={(id) => navigate("conversation", id)} onReload={reload} notify={notify} />
+            <OverviewView snapshot={snapshot} onInspect={(id) => navigate("conversation", id)} onReload={reload} beginOptimistic={beginOptimistic} notify={notify} />
           )}
 
           {page === "conversation" && snapshot && (
@@ -164,12 +172,13 @@ export function App() {
               conv={selectedConv}
               onBack={() => navigate("overview")}
               onReload={reload}
+              beginOptimistic={beginOptimistic}
               notify={notify}
             />
           )}
 
           {page === "modules" && snapshot && (
-            <ModulesView snapshot={snapshot} onReload={reload} notify={notify} />
+            <ModulesView snapshot={snapshot} patchSnapshot={patchSnapshot} beginOptimistic={beginOptimistic} notify={notify} />
           )}
 
           {page === "protocols" && (
@@ -181,12 +190,6 @@ export function App() {
           {page === "diagnostics" && snapshot && <DiagnosticsView snapshot={snapshot} notify={notify} />}
         </main>
       </div>
-
-      {toast && (
-        <div className={`snackbar ${toast.kind === "error" ? "error" : ""}`} role="status" aria-live="polite">
-          {toast.text}
-        </div>
-      )}
     </div>
   );
 }

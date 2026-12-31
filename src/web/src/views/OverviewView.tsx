@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Pause, Pin, Play, RefreshCw, Star, ExternalLink } from "lucide-react";
-import { apiRequest, type NotifyFn } from "../api";
+import { apiRequest, type NotifyFn, type OptimisticHandle, type SnapshotUpdater } from "../api";
 import type { ConversationRuntime, DaemonSnapshot } from "../../../shared/types";
 
 function statusMeta(s: ConversationRuntime["status"]): { label: string; cls: string } {
@@ -33,11 +33,13 @@ export function OverviewView({
   snapshot,
   onInspect,
   onReload,
+  beginOptimistic,
   notify,
 }: {
   snapshot: DaemonSnapshot;
   onInspect: (id: string) => void;
   onReload: () => void;
+  beginOptimistic: (key: string, updater: SnapshotUpdater) => OptimisticHandle;
   notify: NotifyFn;
 }) {
   const [showAllClosed, setShowAllClosed] = useState(false);
@@ -61,6 +63,27 @@ export function OverviewView({
       notify(String((e as Error)?.message || e), "error");
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const patchConvOptimistic = async (
+    id: string,
+    field: string,
+    body: Record<string, unknown>,
+    updater: (c: ConversationRuntime) => ConversationRuntime,
+    okMsg: string,
+  ) => {
+    const handle = beginOptimistic(`conv:${id}:${field}`, (s) => ({
+      ...s,
+      conversations: s.conversations.map((c) => (c.id === id ? updater(c) : c)),
+    }));
+    try {
+      await apiRequest(`/api/conversations/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+      handle.commit();
+      notify(okMsg);
+    } catch (e) {
+      handle.rollback();
+      notify(String((e as Error)?.message || e), "error");
     }
   };
 
@@ -157,24 +180,32 @@ export function OverviewView({
                   <div className="conv-actions" onClick={(e) => e.stopPropagation()}>
                     <button
                       className="btn"
-                      disabled={busyKey === `pause:${c.id}`}
-                      onClick={() => void run(
-                        `pause:${c.id}`,
-                        () => apiRequest(`/api/conversations/${c.id}`, { method: "PATCH", body: JSON.stringify({ paused: !c.paused }) }),
-                        c.paused ? "已恢复接管" : "已暂停接管",
-                      )}
+                      onClick={() => {
+                        const nextPaused = !c.paused;
+                        void patchConvOptimistic(
+                          c.id,
+                          "paused",
+                          { paused: nextPaused },
+                          (item) => ({ ...item, paused: nextPaused, status: nextPaused ? "paused" : (item.busy ? "busy" : item.pendingAllows > 0 ? "waiting_allow" : "ok") }),
+                          nextPaused ? "已暂停接管" : "已恢复接管",
+                        );
+                      }}
                     >
                       {c.paused ? <><Play size={13} /> 恢复</> : <><Pause size={13} /> 暂停</>}
                     </button>
                     <button
                       className="btn btn-icon"
                       title={c.pinWatch ? "取消常驻" : "设为常驻"}
-                      disabled={busyKey === `pin:${c.id}`}
-                      onClick={() => void run(
-                        `pin:${c.id}`,
-                        () => apiRequest(`/api/conversations/${c.id}`, { method: "PATCH", body: JSON.stringify({ pinWatch: !c.pinWatch }) }),
-                        c.pinWatch ? "已取消常驻监控" : "已设为常驻监控",
-                      )}
+                      onClick={() => {
+                        const nextPin = !c.pinWatch;
+                        void patchConvOptimistic(
+                          c.id,
+                          "pinWatch",
+                          { pinWatch: nextPin },
+                          (item) => ({ ...item, pinWatch: nextPin }),
+                          nextPin ? "已设为常驻监控" : "已取消常驻监控",
+                        );
+                      }}
                     >
                       <Star size={14} fill={c.pinWatch ? "currentColor" : "none"} />
                     </button>
@@ -241,12 +272,16 @@ export function OverviewView({
                         <button
                           className="btn btn-icon"
                           title={c.pinWatch ? "取消常驻" : "设为常驻"}
-                          disabled={busyKey === `pin:${c.id}`}
-                          onClick={() => void run(
-                            `pin:${c.id}`,
-                            () => apiRequest(`/api/conversations/${c.id}`, { method: "PATCH", body: JSON.stringify({ pinWatch: !c.pinWatch }) }),
-                            c.pinWatch ? "已取消常驻监控" : "已设为常驻监控",
-                          )}
+                          onClick={() => {
+                            const nextPin = !c.pinWatch;
+                            void patchConvOptimistic(
+                              c.id,
+                              "pinWatch",
+                              { pinWatch: nextPin },
+                              (item) => ({ ...item, pinWatch: nextPin }),
+                              nextPin ? "已设为常驻监控" : "已取消常驻监控",
+                            );
+                          }}
                         >
                           <Star size={14} fill={c.pinWatch ? "currentColor" : "none"} />
                         </button>

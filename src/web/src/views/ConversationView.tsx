@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { ArrowLeft, Copy, RefreshCw, Send, X } from "lucide-react";
-import { apiRequest, copyText, type NotifyFn } from "../api";
+import { apiRequest, copyText, type NotifyFn, type OptimisticHandle, type SnapshotUpdater } from "../api";
 import { MODULE_DEFINITIONS } from "../../../shared/modules";
 import type { AuditEntry, ConversationMode, ConversationRuntime, DaemonSnapshot, ModuleId } from "../../../shared/types";
 
@@ -9,12 +9,14 @@ export function ConversationView({
   conv,
   onBack,
   onReload,
+  beginOptimistic,
   notify,
 }: {
   snapshot: DaemonSnapshot;
   conv: ConversationRuntime | null;
   onBack: () => void;
   onReload: () => void;
+  beginOptimistic: (key: string, updater: SnapshotUpdater) => OptimisticHandle;
   notify: NotifyFn;
 }) {
   const [msg, setMsg] = useState("");
@@ -33,12 +35,13 @@ export function ConversationView({
     setShotTick(Date.now());
   }, [conv?.id]);
 
+  const latestAuditId = snapshot.recentAudit[0]?.id ?? 0;
   useEffect(() => {
     if (!conv) return;
     apiRequest<{ items: AuditEntry[] }>(`/api/audit?convId=${encodeURIComponent(conv.id)}&limit=40`)
       .then((d) => setAudit(d.items))
       .catch(() => {});
-  }, [conv?.id, snapshot.recentAudit.length]);
+  }, [conv?.id, latestAuditId]);
 
   if (!conv) {
     return (
@@ -49,25 +52,46 @@ export function ConversationView({
     );
   }
 
-  const patchConv = async (body: Record<string, unknown>, okMsg: string) => {
+  const mapConv = (s: DaemonSnapshot, fn: (c: ConversationRuntime) => ConversationRuntime): DaemonSnapshot => ({
+    ...s,
+    conversations: s.conversations.map((c) => (c.id === conv.id ? fn(c) : c)),
+  });
+
+  const patchConv = async (
+    key: string,
+    body: Record<string, unknown>,
+    updater: (c: ConversationRuntime) => ConversationRuntime,
+    okMsg: string,
+  ) => {
+    const handle = beginOptimistic(`conv:${conv.id}:${key}`, (s) => mapConv(s, updater));
     try {
       await apiRequest(`/api/conversations/${conv.id}`, { method: "PATCH", body: JSON.stringify(body) });
+      handle.commit();
       notify(okMsg);
-      onReload();
     } catch (e) {
+      handle.rollback();
       notify(String((e as Error)?.message || e), "error");
     }
   };
 
   const setOverride = async (id: ModuleId, value: boolean | null) => {
+    const handle = beginOptimistic(`conv:${conv.id}:ov:${id}`, (s) =>
+      mapConv(s, (c) => {
+        const overrides = { ...c.overrides };
+        if (value === null) delete overrides[id];
+        else overrides[id] = value;
+        return { ...c, overrides };
+      }),
+    );
     try {
       await apiRequest(`/api/conversations/${conv.id}/modules/${encodeURIComponent(id)}`, {
         method: "PUT",
         body: JSON.stringify({ value }),
       });
+      handle.commit();
       notify(value === null ? "已恢复继承" : value ? "已覆盖为开启" : "已覆盖为关闭");
-      onReload();
     } catch (e) {
+      handle.rollback();
       notify(String((e as Error)?.message || e), "error");
     }
   };
@@ -119,7 +143,13 @@ export function ConversationView({
           </div>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button className="btn" onClick={() => void patchConv({ paused: !conv.paused }, conv.paused ? "已恢复接管" : "已暂停接管")}>
+          <button
+            className="btn"
+            onClick={() => {
+              const nextPaused = !conv.paused;
+              void patchConv("paused", { paused: nextPaused }, (c) => ({ ...c, paused: nextPaused, status: nextPaused ? "paused" : (c.busy ? "busy" : c.pendingAllows > 0 ? "waiting_allow" : "ok") }), nextPaused ? "已暂停接管" : "已恢复接管");
+            }}
+          >
             {conv.paused ? "恢复接管" : "暂停接管"}
           </button>
           {conv.open && (
@@ -167,8 +197,8 @@ export function ConversationView({
 
           <div>
             <h3 style={{ margin: "6px 0 8px", fontSize: 15 }}>发送消息</h3>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input className="input" placeholder="输入消息" value={msg} onChange={(e) => setMsg(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void doSend()} />
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input className="input" style={{ height: 34, padding: "0 12px" }} placeholder="输入消息" value={msg} onChange={(e) => setMsg(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void doSend()} />
               <button className="btn btn-primary" disabled={!conv.open || !msg.trim() || sending} onClick={() => void doSend()}>
                 <Send size={14} /> {sending ? "发送中" : "发送"}
               </button>
@@ -179,14 +209,24 @@ export function ConversationView({
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <div className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <h3 style={{ margin: 0, fontSize: 15 }}>会话模式</h3>
-            <div className="segmented">
+            <div className="segmented segmented-block">
               {(["auto", "task", "chat"] as const).map((m) => {
                 const active = (m === "auto" && !conv.modeOverride) || conv.modeOverride === m;
+                const nextOverride = m === "auto" ? null : (m as ConversationMode);
                 return (
                   <button
                     key={m}
+                    type="button"
                     className={active ? "active" : ""}
-                    onClick={() => void patchConv({ modeOverride: m === "auto" ? null : (m as ConversationMode) }, "已更新会话模式")}
+                    onClick={() => {
+                      if (active) return;
+                      void patchConv(
+                        "modeOverride",
+                        { modeOverride: nextOverride },
+                        (c) => ({ ...c, modeOverride: nextOverride }),
+                        "已更新会话模式",
+                      );
+                    }}
                   >
                     {m === "auto" ? "自动" : m === "task" ? "任务" : "对话"}
                   </button>
@@ -200,8 +240,28 @@ export function ConversationView({
             <input className="input" placeholder="可选" value={goalInput} onChange={(e) => setGoalInput(e.target.value)} />
             <input className="input" placeholder="唤醒命令（可选）" value={wakeInput} onChange={(e) => setWakeInput(e.target.value)} />
             <div style={{ display: "flex", gap: 8 }}>
-              <button className="btn btn-tonal" onClick={() => void patchConv({ goal: goalInput || null, wakeCommand: wakeInput || null }, "已保存完成条件")}>保存</button>
-              {conv.goal && <button className="btn" onClick={() => { setGoalInput(""); setWakeInput(""); void patchConv({ goal: null }, "已清除完成条件"); }}>清除</button>}
+              <button
+                className="btn btn-tonal"
+                onClick={() => {
+                  const trimmed = goalInput.trim();
+                  const nextGoal = trimmed ? { condition: trimmed, wakeCommand: wakeInput || null, setAt: new Date().toISOString() } : null;
+                  void patchConv("goal", { goal: trimmed || null, wakeCommand: wakeInput || null }, (c) => ({ ...c, goal: nextGoal }), "已保存完成条件");
+                }}
+              >
+                保存
+              </button>
+              {conv.goal && (
+                <button
+                  className="btn"
+                  onClick={() => {
+                    setGoalInput("");
+                    setWakeInput("");
+                    void patchConv("goal", { goal: null }, (c) => ({ ...c, goal: null }), "已清除完成条件");
+                  }}
+                >
+                  清除
+                </button>
+              )}
             </div>
             {conv.goal?.doneAt && (
               <span className="tag tag-ok">已完成：{conv.goal.doneReason}</span>
@@ -219,10 +279,10 @@ export function ConversationView({
             return (
               <div key={m.id} className="module-row">
                 <div style={{ fontWeight: 500 }} title={m.id}>{m.title}</div>
-                <div className="segmented">
-                  <button className={state === "default" ? "active" : ""} onClick={() => void setOverride(m.id, null)}>继承</button>
-                  <button className={state === "on" ? "active" : ""} onClick={() => void setOverride(m.id, true)}>开</button>
-                  <button className={state === "off" ? "active" : ""} onClick={() => void setOverride(m.id, false)}>关</button>
+                <div className="segmented segmented-equal">
+                  <button type="button" className={state === "default" ? "active" : ""} onClick={() => state !== "default" && void setOverride(m.id, null)}>继承</button>
+                  <button type="button" className={state === "on" ? "active" : ""} onClick={() => state !== "on" && void setOverride(m.id, true)}>开</button>
+                  <button type="button" className={state === "off" ? "active" : ""} onClick={() => state !== "off" && void setOverride(m.id, false)}>关</button>
                 </div>
               </div>
             );

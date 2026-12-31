@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { Save } from "lucide-react";
-import { apiRequest, type NotifyFn } from "../api";
+import { apiRequest, type NotifyFn, type OptimisticHandle, type SnapshotUpdater } from "../api";
 import { MODULE_DEFINITIONS } from "../../../shared/modules";
-import type { DaemonSnapshot, GwkThresholds, ModuleGroup, ModuleId } from "../../../shared/types";
+import type { DaemonSnapshot, GwkConfig, GwkThresholds, ModuleGroup, ModuleId } from "../../../shared/types";
 
 const GROUP_TITLES: Record<ModuleGroup, string> = {
   health: "自愈",
@@ -41,37 +41,47 @@ const THRESHOLD_LABELS: Record<keyof GwkThresholds, string> = {
   reconcileIntervalMs: "对账间隔 (ms)",
 };
 
-export function ModulesView({ snapshot, onReload, notify }: { snapshot: DaemonSnapshot; onReload: () => void; notify: NotifyFn }) {
+export function ModulesView({
+  snapshot,
+  patchSnapshot,
+  beginOptimistic,
+  notify,
+}: {
+  snapshot: DaemonSnapshot;
+  patchSnapshot: (updater: SnapshotUpdater) => void;
+  beginOptimistic: (key: string, updater: SnapshotUpdater) => OptimisticHandle;
+  notify: NotifyFn;
+}) {
   const [thresholds, setThresholds] = useState<GwkThresholds>({ ...snapshot.config.thresholds });
   const [supervision, setSupervision] = useState({ ...snapshot.config.supervision });
   const [continueText, setContinueText] = useState(snapshot.config.continueText);
   const [driveBusFolder, setDriveBusFolder] = useState(snapshot.config.driveBusFolder);
   const [driveBusGrantText, setDriveBusGrantText] = useState(snapshot.config.driveBusGrantText);
   const [extraErrors, setExtraErrors] = useState(snapshot.config.errorPatterns.join("\n"));
-  const [toggling, setToggling] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const toggleModule = async (id: ModuleId, title: string, enabled: boolean) => {
-    if (toggling) return;
-    setToggling(id);
+    const handle = beginOptimistic(`mod:${id}`, (s) => ({
+      ...s,
+      config: { ...s.config, modules: { ...s.config.modules, [id]: enabled } },
+    }));
     try {
       await apiRequest(`/api/modules/${encodeURIComponent(id)}`, {
         method: "PUT",
         body: JSON.stringify({ enabled }),
       });
+      handle.commit();
       notify(`${title}${enabled ? "已开启" : "已关闭"}`);
-      onReload();
     } catch (e) {
+      handle.rollback();
       notify(`切换失败：${String((e as Error)?.message || e)}`, "error");
-    } finally {
-      setToggling(null);
     }
   };
 
   const saveSettings = async () => {
     setSaving(true);
     try {
-      await apiRequest("/api/config", {
+      const res = await apiRequest<{ config?: GwkConfig }>("/api/config", {
         method: "PUT",
         body: JSON.stringify({
           thresholds,
@@ -82,8 +92,8 @@ export function ModulesView({ snapshot, onReload, notify }: { snapshot: DaemonSn
           supervision,
         }),
       });
+      if (res.config) patchSnapshot((s) => ({ ...s, config: res.config! }));
       notify("配置已保存并生效");
-      onReload();
     } catch (e) {
       notify(`保存失败：${String((e as Error)?.message || e)}`, "error");
     } finally {
@@ -114,7 +124,6 @@ export function ModulesView({ snapshot, onReload, notify }: { snapshot: DaemonSn
                       role="switch"
                       aria-checked={on}
                       aria-label={m.title}
-                      disabled={toggling === m.id}
                       className={`md-switch ${on ? "on" : ""}`}
                       onClick={() => void toggleModule(m.id, m.title, !on)}
                     />

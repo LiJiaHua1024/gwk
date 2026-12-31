@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuditEntry, DaemonSnapshot } from "../../shared/types";
 
 export async function apiRequest<T = unknown>(url: string, init?: RequestInit): Promise<T> {
@@ -49,25 +49,84 @@ export async function copyText(text: string): Promise<boolean> {
 
 export type NotifyKind = "ok" | "error";
 export type NotifyFn = (text: string, kind?: NotifyKind) => void;
+export type SnapshotUpdater = (prev: DaemonSnapshot) => DaemonSnapshot;
+export type OptimisticHandle = { commit: () => void; rollback: () => void };
 
-export function useDaemonStream(): { snapshot: DaemonSnapshot | null; connected: boolean; error: string | null; reload: () => void } {
+export function useDaemonStream(): {
+  snapshot: DaemonSnapshot | null;
+  connected: boolean;
+  error: string | null;
+  reload: () => void;
+  patchSnapshot: (updater: SnapshotUpdater) => void;
+  beginOptimistic: (key: string, updater: SnapshotUpdater) => OptimisticHandle;
+} {
   const [snapshot, setSnapshot] = useState<DaemonSnapshot | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [nonce, setNonce] = useState(0);
+  const baseRef = useRef<DaemonSnapshot | null>(null);
+  const overlaysRef = useRef<Map<string, { token: number; updater: SnapshotUpdater }>>(new Map());
+  const tokenRef = useRef(0);
+  const fetchSeqRef = useRef(0);
+
+  const applyOverlays = useCallback((base: DaemonSnapshot | null): DaemonSnapshot | null => {
+    if (!base) return null;
+    let next = base;
+    for (const entry of overlaysRef.current.values()) {
+      next = entry.updater(next);
+    }
+    return next;
+  }, []);
+
+  const commitBase = useCallback((nextBase: DaemonSnapshot) => {
+    baseRef.current = nextBase;
+    setSnapshot(applyOverlays(nextBase));
+  }, [applyOverlays]);
+
+  const reload = useCallback(() => {
+    const seq = ++fetchSeqRef.current;
+    apiRequest<DaemonSnapshot>("/api/snapshot")
+      .then((s) => {
+        if (seq !== fetchSeqRef.current) return;
+        commitBase(s);
+        setError(null);
+      })
+      .catch((e) => {
+        if (seq !== fetchSeqRef.current) return;
+        setError(String(e?.message || e));
+      });
+  }, [commitBase]);
+
+  const patchSnapshot = useCallback((updater: SnapshotUpdater) => {
+    if (!baseRef.current) return;
+    commitBase(updater(baseRef.current));
+  }, [commitBase]);
+
+  const beginOptimistic = useCallback((key: string, updater: SnapshotUpdater): OptimisticHandle => {
+    const token = ++tokenRef.current;
+    overlaysRef.current.set(key, { token, updater });
+    setSnapshot(applyOverlays(baseRef.current));
+    return {
+      commit: () => {
+        const cur = overlaysRef.current.get(key);
+        if (!cur || cur.token !== token) return;
+        if (baseRef.current) {
+          baseRef.current = cur.updater(baseRef.current);
+        }
+        overlaysRef.current.delete(key);
+        setSnapshot(applyOverlays(baseRef.current));
+      },
+      rollback: () => {
+        const cur = overlaysRef.current.get(key);
+        if (!cur || cur.token !== token) return;
+        overlaysRef.current.delete(key);
+        setSnapshot(applyOverlays(baseRef.current));
+      },
+    };
+  }, [applyOverlays]);
 
   useEffect(() => {
     let closed = false;
-    apiRequest<DaemonSnapshot>("/api/snapshot")
-      .then((s) => {
-        if (!closed) {
-          setSnapshot(s);
-          setError(null);
-        }
-      })
-      .catch((e) => {
-        if (!closed) setError(String(e?.message || e));
-      });
+    reload();
 
     const es = new EventSource("/api/events");
     es.onopen = () => {
@@ -79,7 +138,8 @@ export function useDaemonStream(): { snapshot: DaemonSnapshot | null; connected:
     es.addEventListener("snapshot", (ev) => {
       if (closed) return;
       try {
-        setSnapshot(JSON.parse((ev as MessageEvent).data) as DaemonSnapshot);
+        fetchSeqRef.current++;
+        commitBase(JSON.parse((ev as MessageEvent).data) as DaemonSnapshot);
         setConnected(true);
       } catch {}
     });
@@ -87,7 +147,8 @@ export function useDaemonStream(): { snapshot: DaemonSnapshot | null; connected:
       if (closed) return;
       try {
         const entry = JSON.parse((ev as MessageEvent).data) as AuditEntry;
-        setSnapshot((prev) => prev ? { ...prev, recentAudit: [entry, ...prev.recentAudit].slice(0, 100) } : prev);
+        if (!baseRef.current) return;
+        commitBase({ ...baseRef.current, recentAudit: [entry, ...baseRef.current.recentAudit].slice(0, 100) });
       } catch {}
     });
     es.onerror = () => {
@@ -97,7 +158,7 @@ export function useDaemonStream(): { snapshot: DaemonSnapshot | null; connected:
       closed = true;
       es.close();
     };
-  }, [nonce]);
+  }, [commitBase, reload]);
 
-  return { snapshot, connected, error, reload: () => setNonce((n) => n + 1) };
+  return { snapshot, connected, error, reload, patchSnapshot, beginOptimistic };
 }

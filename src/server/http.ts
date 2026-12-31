@@ -82,6 +82,15 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
       }, 400);
     }
   };
+  const pushSnapshotNow = () => {
+    if (pushTimer) {
+      clearTimeout(pushTimer);
+      pushTimer = null;
+    }
+    pendingSnap = null;
+    lastPush = Date.now();
+    broadcast("snapshot", engine.getSnapshot());
+  };
   const onAudit = (entry: unknown) => broadcast("audit", entry);
   engine.on("snapshot", onSnapshot);
   engine.on("audit", onAudit);
@@ -134,6 +143,7 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
       if (pathname === "/api/config" && method === "PUT") {
         const patch = await readJsonBody<Record<string, unknown>>(req);
         const updated = engine.updateConfig(patch);
+        pushSnapshotNow();
         return sendJson(res, 200, { ok: true, config: updated });
       }
 
@@ -144,6 +154,7 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
         const body = await readJsonBody<{ enabled?: boolean }>(req);
         if (typeof body.enabled !== "boolean") return sendJson(res, 400, { error: "enabled must be boolean" });
         const updated = engine.setGlobalModule(id, body.enabled);
+        pushSnapshotNow();
         return sendJson(res, 200, { ok: true, config: updated });
       }
 
@@ -155,6 +166,7 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
         const body = await readJsonBody<{ value?: boolean | null }>(req);
         if (body.value !== null && typeof body.value !== "boolean") return sendJson(res, 400, { error: "value must be boolean or null" });
         engine.setConversationModuleOverride(convId, moduleId, body.value);
+        pushSnapshotNow();
         return sendJson(res, 200, { ok: true });
       }
 
@@ -162,6 +174,7 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
       if (convMatch && method === "PATCH") {
         const body = await readJsonBody<{ paused?: boolean; pinWatch?: boolean; modeOverride?: ConversationMode | null; goal?: string | null; wakeCommand?: string | null }>(req);
         engine.patchConversation(convMatch[1], body);
+        pushSnapshotNow();
         return sendJson(res, 200, { ok: true });
       }
 
@@ -170,7 +183,11 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
         const convId = convActMatch[1];
         const action = convActMatch[2];
         if (action === "open" && method === "POST") return sendJson(res, 200, { ok: await engine.manualOpenConversation(convId) });
-        if (action === "close-tab" && method === "POST") return sendJson(res, 200, { ok: await engine.manualCloseConversationTab(convId) });
+        if (action === "close-tab" && method === "POST") {
+          const ok = await engine.manualCloseConversationTab(convId);
+          pushSnapshotNow();
+          return sendJson(res, 200, { ok });
+        }
         if (action === "reload" && method === "POST") return sendJson(res, 200, { ok: await engine.manualReload(convId) });
         if (action === "send" && method === "POST") {
           const body = await readJsonBody<{ text?: string }>(req);

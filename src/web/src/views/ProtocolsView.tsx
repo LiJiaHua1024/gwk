@@ -88,7 +88,7 @@ export function ProtocolsView({ configVersion, notify }: { configVersion: string
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <div className="segmented" role="tablist">
+            <div className="segmented segmented-equal" role="tablist">
               <button
                 type="button"
                 className={target === "instructions" ? "active" : ""}
