@@ -119,6 +119,7 @@ export class GwkEngine extends EventEmitter {
 
   private tabs = new Map<string, TabActor>();
   private actorsByConv = new Map<string, string>();
+  private openingConvs = new Set<string>();
   private cdpConnected = false;
   private running = false;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -204,11 +205,13 @@ export class GwkEngine extends EventEmitter {
     if (this.activeCycle) {
       await Promise.race([this.activeCycle.catch(() => {}), sleep(5000)]);
     }
-    for (const actor of this.tabs.values()) {
-      await actor.session.eval("window.__gwkAgent && window.__gwkAgent.dispose ? window.__gwkAgent.dispose() : true").catch(() => {});
-      actor.unsubNet.forEach((fn) => fn());
-      actor.session.close();
-    }
+    await Promise.allSettled(
+      [...this.tabs.values()].map(async (actor) => {
+        await actor.session.eval("window.__gwkAgent && window.__gwkAgent.dispose ? window.__gwkAgent.dispose() : true", 1500).catch(() => {});
+        actor.unsubNet.forEach((fn) => fn());
+        actor.session.close();
+      }),
+    );
     this.tabs.clear();
     this.actorsByConv.clear();
     this.cdpConnected = false;
@@ -482,19 +485,46 @@ export class GwkEngine extends EventEmitter {
     return { status: res.status, reason: res.reason };
   }
 
-  async manualOpenConversation(convId: string): Promise<boolean> {
+  async manualOpenConversation(convId: string): Promise<{ ok: boolean; alreadyOpen: boolean }> {
     if (!isValidConvId(convId)) throw new Error("无效的会话 ID");
-    const tid = this.findActorByConv(convId);
-    if (tid) return true;
-    const anyTab = [...this.tabs.values()][0];
-    const origin = anyTab ? (() => { try { return new URL(anyTab.target.url).origin; } catch { return "https://gemini.google.com"; } })() : "https://gemini.google.com";
-    const url = buildConvUrl(convId, origin);
-    const target = await createTarget(this.config.cdpPort, url);
-    this.discoveryState.openedAt[convId] = Date.now();
-    this.store.setKv("discoveryState", this.discoveryState);
-    this.store.upsertConversation({ id: convId, url });
-    this.audit({ convId, category: "manual", action: "tab.open", outcome: "ok", summary: `已打开标签页 ${target.id.slice(0, 8)}` });
-    return true;
+    const existing = this.findActorByConv(convId);
+    if (existing) {
+      if (!existing.runtime) this.seedInitialRuntime(existing, convId);
+      this.emitState();
+      return { ok: true, alreadyOpen: true };
+    }
+    if (this.openingConvs.has(convId)) return { ok: true, alreadyOpen: true };
+    this.openingConvs.add(convId);
+    try {
+      const liveTargets = await listTargets(this.config.cdpPort, 4000).catch(() => [] as CdpTarget[]);
+      const liveExisting = liveTargets.find((t) => convIdFromUrl(t.url, this.config.urlMatch) === convId);
+      if (liveExisting?.webSocketDebuggerUrl) {
+        if (!this.tabs.has(liveExisting.id)) {
+          await this.attachActorBounded(liveExisting).catch(() => {});
+        }
+        const attached = this.tabs.get(liveExisting.id);
+        if (attached && !attached.runtime) this.seedInitialRuntime(attached, convId);
+        this.emitState();
+        return { ok: true, alreadyOpen: true };
+      }
+      const anyTab = [...this.tabs.values()][0];
+      const origin = anyTab ? (() => { try { return new URL(anyTab.target.url).origin; } catch { return "https://gemini.google.com"; } })() : "https://gemini.google.com";
+      const url = buildConvUrl(convId, origin);
+      const target = await createTarget(this.config.cdpPort, url);
+      this.discoveryState.openedAt[convId] = Date.now();
+      this.store.setKv("discoveryState", this.discoveryState);
+      this.store.upsertConversation({ id: convId, url });
+      if (target.webSocketDebuggerUrl) {
+        await this.attachActorBounded(target).catch(() => {});
+        const attached = this.tabs.get(target.id);
+        if (attached && !attached.runtime) this.seedInitialRuntime(attached, convId);
+      }
+      this.audit({ convId, category: "manual", action: "tab.open", outcome: "ok", summary: `已打开标签页 ${target.id.slice(0, 8)}` });
+      this.emitState();
+      return { ok: true, alreadyOpen: false };
+    } finally {
+      this.openingConvs.delete(convId);
+    }
   }
 
   async manualCloseConversationTab(convId: string): Promise<boolean> {
@@ -690,7 +720,7 @@ export class GwkEngine extends EventEmitter {
       uptimeSec: Math.floor((Date.now() - this.startedAt) / 1000),
       cdpConnected: this.cdpConnected,
       cdpPort: this.config.cdpPort,
-      openTabs: this.tabs.size,
+      openTabs: conversations.filter((c) => c.open).length,
       maxOpenTabs: this.config.thresholds.maxOpenTabs,
       totalMemoryMb: hasMem ? Math.round(totalMem) : null,
       lastDiscoveryAt: this.lastDiscoveryAt,
@@ -747,12 +777,12 @@ export class GwkEngine extends EventEmitter {
       if (!aliveIds.has(tid)) this.detachActor(tid);
     }
 
+    const toAttach = matching.filter((t) => !this.tabs.has(t.id) && t.webSocketDebuggerUrl);
     for (const t of matching) {
-      if (!this.tabs.has(t.id) && t.webSocketDebuggerUrl) {
-        await this.attachActor(t).catch(() => {});
-      } else if (this.tabs.has(t.id)) {
-        this.tabs.get(t.id)!.target = t;
-      }
+      if (this.tabs.has(t.id)) this.tabs.get(t.id)!.target = t;
+    }
+    if (toAttach.length > 0) {
+      await Promise.allSettled(toAttach.map((t) => this.attachActorBounded(t)));
     }
 
     // Per-tab isolated async ticks with timeout guard.
@@ -767,14 +797,88 @@ export class GwkEngine extends EventEmitter {
     this.emitState();
   }
 
+  private async attachActorBounded(target: CdpTarget, timeoutMs = 8000): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        this.attachActor(target),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("attach-timeout")), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private seedInitialRuntime(actor: TabActor, convId: string): void {
+    const nowMs = Date.now();
+    const meta = this.store.getConversation(convId) ?? this.store.upsertConversation({ id: convId, url: actor.target.url, now: nowMs });
+    const eff = this.effectiveFor(convId);
+    actor.convId = convId;
+    if (!actor.boundConvId) actor.boundConvId = convId;
+    this.actorsByConv.set(convId, actor.target.id);
+    actor.runtime = {
+      id: meta.id,
+      title: meta.title || meta.id,
+      url: actor.target.url,
+      tabId: actor.target.id,
+      open: true,
+      pinned: meta.pinned,
+      pinWatch: meta.pinWatch,
+      paused: meta.paused,
+      mode: meta.modeOverride ?? "unknown",
+      modeOverride: meta.modeOverride,
+      modeReason: meta.modeOverride ? "manual-override" : "loading",
+      status: meta.paused ? "paused" : "ok",
+      busy: false,
+      taskMode: false,
+      hasComposer: false,
+      loginLost: false,
+      pendingAllows: 0,
+      approvedCount: 0,
+      choiceCount: 0,
+      breakDismissCount: 0,
+      responses: 0,
+      lastResponseDone: null,
+      lastResponsePreview: "",
+      openStreams: actor.netOpen.size,
+      domSilentSec: 0,
+      silentSec: 0,
+      reloads: this.store.getReloadTimestamps(meta.id, 0).length,
+      reloadsLastHour: this.store.getReloadTimestamps(meta.id, nowMs - 3600_000).length,
+      viewBlockedReason: actor.viewBlockedReason,
+      turnNotice: null,
+      lastContinueAt: null,
+      lastContinueOutcome: null,
+      lastClassification: null,
+      lastError: null,
+      memoryMb: actor.memoryMb,
+      effectiveModules: eff,
+      overrides: meta.overrides,
+      goal: meta.goal,
+      updatedAt: nowMs,
+    };
+  }
+
   private async attachActor(target: CdpTarget): Promise<void> {
-    const session = await CdpSession.connect(target.webSocketDebuggerUrl!, { defaultTimeoutMs: Math.max(5000, this.config.thresholds.tickTimeoutMs - 5000) });
-    await session.send("Page.enable").catch(() => {});
-    await session.send("Runtime.enable").catch(() => {});
-    await session.send("Network.enable").catch(() => {});
-    await session.send("Performance.enable").catch(() => {});
-    await session.send("Page.addScriptToEvaluateOnNewDocument", { source: this.pageAgentScript }).catch(() => {});
-    await session.eval(this.pageAgentScript).catch(() => {});
+    const session = await CdpSession.connect(target.webSocketDebuggerUrl!, {
+      connectTimeoutMs: 4000,
+      defaultTimeoutMs: Math.max(5000, this.config.thresholds.tickTimeoutMs - 5000),
+    });
+    try {
+      await Promise.all([
+        session.send("Page.enable", {}, 4000).catch(() => {}),
+        session.send("Runtime.enable", {}, 4000).catch(() => {}),
+        session.send("Network.enable", {}, 4000).catch(() => {}),
+        session.send("Performance.enable", {}, 4000).catch(() => {}),
+        session.send("Page.addScriptToEvaluateOnNewDocument", { source: this.pageAgentScript }, 4000).catch(() => {}),
+      ]);
+      await session.eval(this.pageAgentScript, 4000).catch(() => {});
+    } catch (e) {
+      session.close();
+      throw e;
+    }
 
     const convId = convIdFromUrl(target.url, this.config.urlMatch);
     const actor: TabActor = {
@@ -835,8 +939,9 @@ export class GwkEngine extends EventEmitter {
     );
 
     this.tabs.set(target.id, actor);
-    if (convId && !this.actorsByConv.has(convId)) {
-      this.actorsByConv.set(convId, target.id);
+    if (convId) {
+      if (!this.actorsByConv.has(convId)) this.actorsByConv.set(convId, target.id);
+      this.seedInitialRuntime(actor, convId);
     }
     await this.syncAgentFlags(actor).catch(() => {});
   }

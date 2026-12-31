@@ -202,7 +202,11 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
       if (convActMatch) {
         const convId = convActMatch[1];
         const action = convActMatch[2];
-        if (action === "open" && method === "POST") return sendJson(res, 200, { ok: await engine.manualOpenConversation(convId) });
+        if (action === "open" && method === "POST") {
+          const result = await engine.manualOpenConversation(convId);
+          pushSnapshotNow();
+          return sendJson(res, 200, result);
+        }
         if (action === "close-tab" && method === "POST") {
           const ok = await engine.manualCloseConversationTab(convId);
           pushSnapshotNow();

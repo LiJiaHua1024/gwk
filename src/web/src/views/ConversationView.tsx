@@ -173,6 +173,11 @@ export function ConversationView({
 
       <div className="split-2">
         <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {conv.viewBlockedReason && (
+            <div className="tag tag-pin" style={{ whiteSpace: "normal", height: "auto", padding: "6px 10px" }}>
+              视图受阻：{conv.viewBlockedReason}
+            </div>
+          )}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <h3 style={{ margin: 0, fontSize: 15 }}>页面截图</h3>
             <button className="btn" onClick={() => { setShotError(false); setShotTick(Date.now()); }}>

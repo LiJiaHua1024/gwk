@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Pause, Pin, Play, RefreshCw, Star, ExternalLink } from "lucide-react";
+import { Pause, Pin, Play, RefreshCw, Star, ExternalLink, X } from "lucide-react";
 import { apiRequest, type NotifyFn, type OptimisticHandle, type SnapshotUpdater } from "../api";
 import type { ConversationRuntime, DaemonSnapshot } from "../../../shared/types";
 
@@ -135,7 +135,9 @@ export function OverviewView({
                       <h3 className="conv-title" title={c.title}>{c.title}</h3>
                       <div className="conv-id mono">{c.id}</div>
                     </div>
-                    <span className={`tag ${sm.cls}`}>{sm.label}</span>
+                    <span className={`tag ${sm.cls}`} title={c.status === "view_blocked" && c.viewBlockedReason ? `原因：${c.viewBlockedReason}` : undefined}>
+                      {sm.label}
+                    </span>
                   </div>
 
                   <div className="conv-tags">
@@ -221,6 +223,22 @@ export function OverviewView({
                     >
                       <RefreshCw size={14} />
                     </button>
+                    <button
+                      className="btn btn-icon"
+                      title="关闭标签（保留云端历史）"
+                      aria-label="关闭标签"
+                      onClick={() => {
+                        const handle = beginOptimistic(`conv:${c.id}:open`, (s) => ({
+                          ...s,
+                          conversations: s.conversations.map((item) => (item.id === c.id ? { ...item, open: false, status: item.paused ? "paused" : "closed" } : item)),
+                        }));
+                        void apiRequest(`/api/conversations/${c.id}/close-tab`, { method: "POST" })
+                          .then(() => { handle.commit(); notify("已关闭标签页"); })
+                          .catch((e) => { handle.rollback(); notify(String((e as Error)?.message || e), "error"); });
+                      }}
+                    >
+                      <X size={14} />
+                    </button>
                   </div>
                 </article>
               );
@@ -260,12 +278,18 @@ export function OverviewView({
                       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                         <button
                           className="btn"
+                          title="在托管浏览器中打开并接管"
                           disabled={busyKey === `open:${c.id}`}
-                          onClick={() => void run(
-                            `open:${c.id}`,
-                            () => apiRequest(`/api/conversations/${c.id}/open`, { method: "POST" }),
-                            "已打开标签页",
-                          )}
+                          onClick={() => {
+                            setBusyKey(`open:${c.id}`);
+                            void apiRequest<{ ok: boolean; alreadyOpen?: boolean }>(`/api/conversations/${c.id}/open`, { method: "POST" })
+                              .then((res) => {
+                                notify(res.alreadyOpen ? "已接入已有标签页" : "已在托管浏览器中打开并接管");
+                                onReload();
+                              })
+                              .catch((e) => notify(String((e as Error)?.message || e), "error"))
+                              .finally(() => setBusyKey(null));
+                          }}
                         >
                           <ExternalLink size={13} /> 打开
                         </button>
