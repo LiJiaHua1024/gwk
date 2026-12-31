@@ -15,7 +15,7 @@ import { resolveEffectiveModules } from "../shared/modules.js";
 import { parseSentinels } from "../shared/sentinel.js";
 import { emptyDiscoveryState, planDiscovery, type DiscoveryState, type TabRuntimeInfo } from "../modules/discovery.js";
 import { evaluateHealthReload, canReload, planDriftRecovery, shouldWakeViewBlocked, type DriftState } from "../modules/health.js";
-import { reconcileContinueDelivery, sendExactTextViaCdp, type ContinueJournal } from "../modules/continuation.js";
+import { canRetryPreClickFailure, reconcileContinueDelivery, sendExactTextViaCdp, type ContinueJournal } from "../modules/continuation.js";
 import { cleanupRemoteData, type DiskCleanupResult } from "../modules/sandbox.js";
 import { classifyTurn, runShellHook, sendNotifyWebhook } from "../modules/supervision.js";
 import type {
@@ -87,6 +87,10 @@ interface TabActor {
   staleMismatchSinceMs?: number;
   lastWakeKickAt?: number;
   wakeAttempts?: number;
+  attachedAt?: number;
+  lastReloadAt?: number;
+  lastBudgetAuditAt?: number;
+  lastDocumentId?: string;
   everSawTask?: boolean;
   noticeKey: string | null;
   noticeStableTicks: number;
@@ -95,7 +99,7 @@ interface TabActor {
   respChangedAt: Map<string, number>;
   respCache: Map<string, { text: string; textHash: string; done: boolean }>;
   netArmed: boolean;
-  netOpen: Set<string>;
+  netOpen: Map<string, number>;
   netLastAt: number;
   diskFullAt: number;
   diskReason: string | null;
@@ -911,10 +915,15 @@ export class GwkEngine extends EventEmitter {
       viewBlockedSinceMs: 0,
       noticeKey: null,
       noticeStableTicks: 0,
+      lastWakeKickAt: 0,
+      wakeAttempts: 0,
+      attachedAt: Date.now(),
+      lastReloadAt: 0,
+      lastBudgetAuditAt: 0,
       respChangedAt: new Map(),
       respCache: new Map(),
       netArmed: false,
-      netOpen: new Set(),
+      netOpen: new Map(),
       netLastAt: Date.now(),
       diskFullAt: 0,
       diskReason: null,
@@ -934,13 +943,25 @@ export class GwkEngine extends EventEmitter {
     actor.unsubNet.push(
       session.on("Network.requestWillBeSent", (p) => {
         const req = p.request as { url?: string } | undefined;
+        if (p.type === "Document") {
+          actor.netOpen.clear();
+        }
         if (req?.url && TASK_STREAM_URL_RE.test(req.url)) {
           actor.everSawTask = true;
         }
         if (req?.url && STREAM_URL_RE.test(req.url)) {
+          const ts = Date.now();
           actor.netArmed = true;
-          actor.netOpen.add(String(p.requestId || ""));
-          actor.netLastAt = Date.now();
+          actor.netOpen.set(String(p.requestId || ""), ts);
+          actor.netLastAt = ts;
+        }
+      }),
+      session.on("Network.dataReceived", (p) => {
+        const id = String(p.requestId || "");
+        if (actor.netOpen.has(id)) {
+          const ts = Date.now();
+          actor.netOpen.set(id, ts);
+          actor.netLastAt = ts;
         }
       }),
       session.on("Network.eventSourceMessageReceived", () => {
@@ -1139,6 +1160,16 @@ export class GwkEngine extends EventEmitter {
 
     if (snap.domSilentMs < 8000) actor.lastActivityAt = nowMs;
 
+    // Clear stale stream handles if document changed or a stream went completely silent for >20 min.
+    if (snap.documentId && actor.lastDocumentId && actor.lastDocumentId !== snap.documentId) {
+      actor.netOpen.clear();
+      actor.netArmed = false;
+    }
+    if (snap.documentId) actor.lastDocumentId = snap.documentId;
+    for (const [reqId, lastAt] of actor.netOpen) {
+      if (nowMs - lastAt > 20 * 60_000) actor.netOpen.delete(reqId);
+    }
+
     // Fetch identity check (allow turn-level inline alerts when continuation or classifier is enabled).
     const allowTurnErr = eff["continue.errorPattern"] || eff["supervision.llmClassifier"];
     const idCheck = await actor.session.eval<{ ok: boolean; reason: string; documentId: string }>(
@@ -1220,6 +1251,7 @@ export class GwkEngine extends EventEmitter {
       skeletonSinceMs: actor.skeletonSinceMs,
       viewBlockedReason: actor.viewBlockedReason,
       viewBlockedSinceMs: actor.viewBlockedSinceMs,
+      wakeAttempts: actor.wakeAttempts || 0,
       responses: snap.responseCount,
       pendingAllows: snap.pending,
       sidebarSelfRunning,
@@ -1227,6 +1259,12 @@ export class GwkEngine extends EventEmitter {
       staleMismatchSinceMs: actor.staleMismatchSinceMs,
       recentReloadTs: recentReloads,
     });
+    if (reloadDecision.budgetExhausted && nowMs - (actor.lastBudgetAuditAt || 0) >= 15 * 60_000) {
+      actor.lastBudgetAuditAt = nowMs;
+      const msg = "标签页已达每小时自动刷新上限，暂停自动刷新以避免刷新风暴（需人工检查）";
+      this.audit({ convId, category: "health", action: "tab.reload_blocked", outcome: "blocked", summary: msg });
+      void this.escalate(convId, "RELOAD_BUDGET_EXHAUSTED", msg);
+    }
     if (reloadDecision.shouldReload && reloadDecision.reason) {
       if (
         meta?.modeOverride !== "chat" &&
@@ -1375,16 +1413,18 @@ export class GwkEngine extends EventEmitter {
     const settleMs = Math.max(1000, this.config.thresholds.settleMs);
 
     // 1) Inline turn error notice (e.g. "Gemini 目前无法回答。请稍后重试。").
+    const maxAttempts = Math.max(1, Math.floor(this.config.thresholds.maxSendAttempts || 5));
     if (snap.turnNotice && actor.noticeStableTicks >= 2) {
       const turnKey = snap.turnNotice.key;
       const existing = this.store.getTurn(convId, turnKey);
-      if (!existing) {
+      const retryNotice = canRetryPreClickFailure(existing, { nowMs, maxAttempts });
+      if (!existing || retryNotice) {
         const matchedErr = eff["continue.errorPattern"] ? matchRetryableError(snap.turnNotice.text, this.config.errorPatterns) : null;
         if (matchedErr) {
-          await this.executeContinue(actor, convId, snap, turnKey, "error_pattern", null, snap.turnNotice.key);
+          await this.executeContinue(actor, convId, snap, turnKey, "error_pattern", null, snap.turnNotice.key, existing);
           return;
         }
-        if (eff["supervision.llmClassifier"]) {
+        if (!existing && eff["supervision.llmClassifier"]) {
           this.enqueueClassify(actor, convId, snap, turnKey, snap.turnNotice.text, true, null, snap.turnNotice.key, goalCondition);
           return;
         }
@@ -1403,7 +1443,8 @@ export class GwkEngine extends EventEmitter {
     const textHash = sha1(cached.text);
     const turnKey = latest.key;
     const existing = this.store.getTurn(convId, turnKey);
-    if (existing) return;
+    const retryExisting = canRetryPreClickFailure(existing, { nowMs, maxAttempts });
+    if (existing && !retryExisting) return;
 
     // 2a) Deterministic sentinel protocol (ZERO LLM!).
     const sentinels = parseSentinels(cached.text);
@@ -1446,7 +1487,7 @@ export class GwkEngine extends EventEmitter {
     const driveReq = sentinels.find((s) => s.kind === "DRIVE_WRITE");
     if (driveReq) {
       if (eff["sandbox.driveBusGrant"]) {
-        await this.executeDriveBusGrant(actor, convId, snap, turnKey, "drive_grant_sentinel");
+        await this.executeDriveBusGrant(actor, convId, snap, turnKey, "drive_grant_sentinel", existing);
       } else {
         this.store.upsertTurn({
           convId, turnKey, source: "drive_grant_sentinel", state: "help_escalated", textHash,
@@ -1461,15 +1502,24 @@ export class GwkEngine extends EventEmitter {
 
     const continueReq = sentinels.find((s) => s.kind === "CONTINUE");
     if (continueReq && eff["continue.sentinel"]) {
-      await this.executeContinue(actor, convId, snap, turnKey, "sentinel", latest.key, null);
+      await this.executeContinue(actor, convId, snap, turnKey, "sentinel", latest.key, null, existing);
       return;
     }
 
-    // 2b) Fallback Workspace Drive write-protection detection.
+    // 2b) Short retryable error rendered inside model-response instead of an inline role="alert" notice.
+    if (eff["continue.errorPattern"] && cached.text.trim().length <= 300) {
+      const inlineErr = matchRetryableError(cached.text, this.config.errorPatterns);
+      if (inlineErr) {
+        await this.executeContinue(actor, convId, snap, turnKey, "error_pattern", latest.key, null, existing);
+        return;
+      }
+    }
+
+    // 2c) Fallback Workspace Drive write-protection detection.
     const driveBlock = matchDriveWriteBlocked(cached.text);
     if (driveBlock) {
       if (eff["sandbox.driveBusGrant"]) {
-        await this.executeDriveBusGrant(actor, convId, snap, turnKey, "drive_grant_pattern");
+        await this.executeDriveBusGrant(actor, convId, snap, turnKey, "drive_grant_pattern", existing);
       } else {
         this.store.upsertTurn({
           convId, turnKey, source: "drive_grant_pattern", state: "help_escalated", textHash,
@@ -1508,6 +1558,7 @@ export class GwkEngine extends EventEmitter {
     snap: PageSnap,
     turnKey: string,
     source: "drive_grant_sentinel" | "drive_grant_pattern",
+    prior?: TurnRecord | null,
   ): Promise<void> {
     const nowMs = Date.now();
     const cooldownMs = Math.max(0, this.config.thresholds.driveGrantCooldownMin) * 60_000;
@@ -1515,8 +1566,8 @@ export class GwkEngine extends EventEmitter {
     if (actor.lastDriveGrantAt > 0 && nowMs - actor.lastDriveGrantAt < cooldownMs) {
       this.store.upsertTurn({
         convId, turnKey, source, state: "help_escalated", textHash: sha1(text),
-        attempts: 0, reconcileChecks: 0, clickAttempted: false, journalJson: null,
-        decisionLabel: "DRIVE_WRITE_COOLDOWN", lastError: "cooldown-active", createdAt: nowMs, updatedAt: nowMs,
+        attempts: prior ? prior.attempts + 1 : 0, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+        decisionLabel: "DRIVE_WRITE_COOLDOWN", lastError: "cooldown-active", createdAt: prior?.createdAt ?? nowMs, updatedAt: nowMs,
       });
       this.audit({ convId, category: "sandbox", action: "drive_grant.cooldown", outcome: "skipped", summary: "Drive 授权发送仍在冷却期，已转交监督/通知避免重复授权" });
       await this.escalate(convId, "DRIVE_WRITE_BLOCKED", "Drive 写授权已在冷却期内发送过但仍被拦截，需人工或 Manager 排查");
@@ -1525,8 +1576,8 @@ export class GwkEngine extends EventEmitter {
 
     const rec: TurnRecord = {
       convId, turnKey, source, state: "sending", textHash: sha1(text),
-      attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
-      decisionLabel: "DRIVE_WRITE", lastError: null, createdAt: nowMs, updatedAt: nowMs,
+      attempts: prior ? prior.attempts + 1 : 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+      decisionLabel: "DRIVE_WRITE", lastError: null, createdAt: prior?.createdAt ?? nowMs, updatedAt: nowMs,
     };
     this.store.upsertTurn(rec);
 
@@ -1567,22 +1618,27 @@ export class GwkEngine extends EventEmitter {
     source: "sentinel" | "error_pattern" | "llm_classifier",
     expectedResponseKey: string | null,
     expectedNoticeKey: string | null,
+    prior?: TurnRecord | null,
   ): Promise<void> {
     const nowMs = Date.now();
-    const textHash = sha1(source === "error_pattern" ? (snap.turnNotice?.text || "") : (actor.respCache.get(expectedResponseKey || "")?.text || ""));
+    const textHash = sha1(
+      expectedNoticeKey
+        ? (snap.turnNotice?.text || "")
+        : (actor.respCache.get(expectedResponseKey || "")?.text || ""),
+    );
     const rec: TurnRecord = {
       convId,
       turnKey,
       source,
       state: "sending",
       textHash,
-      attempts: 1,
+      attempts: prior ? prior.attempts + 1 : 1,
       reconcileChecks: 0,
       clickAttempted: false,
       journalJson: null,
       decisionLabel: "CONTINUE",
       lastError: null,
-      createdAt: nowMs,
+      createdAt: prior?.createdAt ?? nowMs,
       updatedAt: nowMs,
     };
     this.store.upsertTurn(rec);
@@ -1765,6 +1821,7 @@ export class GwkEngine extends EventEmitter {
       this.bareReloadTs.set(actor.target.id, list);
     }
     actor.lastActivityAt = Date.now();
+    actor.lastReloadAt = Date.now();
     actor.netLastAt = Date.now();
     actor.netOpen.clear();
     actor.netArmed = false;
@@ -1809,8 +1866,11 @@ export class GwkEngine extends EventEmitter {
     this.lastDiscoveryAt = Date.now();
     const anyTab = [...this.tabs.values()][0];
     const origin = anyTab ? (() => { try { return new URL(anyTab.target.url).origin; } catch { return "https://gemini.google.com"; } })() : "https://gemini.google.com";
-    // Scan attached tabs until one returns a hydrated sidebar (avoids blind reliance on an empty/loading tab[0]).
-    for (const actor of this.tabs.values()) {
+    // Prefer the most recently loaded/reloaded tab whose sidebar is hydrated so stale tabs do not override live flags/spinners.
+    const sortedActors = [...this.tabs.values()].sort(
+      (a, b) => Math.max(b.lastReloadAt || 0, b.attachedAt || 0) - Math.max(a.lastReloadAt || 0, a.attachedAt || 0),
+    );
+    for (const actor of sortedActors) {
       const sb = await actor.session.eval<{ strategy: string; items: SidebarItem[] }>(
         "window.__gwkAgent && window.__gwkAgent.sidebar ? window.__gwkAgent.sidebar() : { strategy: 'none', items: [] }",
         4000,

@@ -72,6 +72,22 @@ export function checkContinuePreconditions(
   return { ok: true, status: "ok" };
 }
 
+/**
+ * Only pre-click transient failures (clickAttempted === false) may ever retry;
+ * uncertain/reconciling/sent turns are strictly terminal to prevent duplicate sends.
+ */
+export function canRetryPreClickFailure(
+  rec: { state: string; clickAttempted: boolean; attempts: number; updatedAt: number; lastError: string | null } | null | undefined,
+  { nowMs, maxAttempts = 5, baseDelayMs = 15_000 }: { nowMs: number; maxAttempts?: number; baseDelayMs?: number },
+): boolean {
+  if (!rec) return false;
+  if (rec.state !== "failed" || rec.clickAttempted) return false;
+  if (rec.lastError === "composer-has-draft") return false;
+  if (rec.attempts >= maxAttempts) return false;
+  const backoff = Math.min(120_000, baseDelayMs * 2 ** Math.max(0, rec.attempts - 1));
+  return nowMs - rec.updatedAt >= backoff;
+}
+
 async function invokeAgent<T>(session: CdpSession, method: string, args: unknown[] = []): Promise<T> {
   return session.eval<T>(
     `(() => { const a = window.__gwkAgent; if (!a || typeof a[${JSON.stringify(method)}] !== 'function') return { ok: false, reason: 'agent-unavailable' }; return a[${JSON.stringify(method)}](...${JSON.stringify(args)}); })()`,

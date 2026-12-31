@@ -127,14 +127,24 @@ test("evaluateHealthReload: stale-busy and stale-flag reload frozen task views",
   assert.equal(evaluateHealthReload({ ...staleFlag, pendingAllows: 1 }).shouldReload, false);
 });
 
-test("evaluateHealthReload: view-blocked reload skips actively busy tabs", () => {
+test("evaluateHealthReload: view-blocked reload skips freshly busy tabs and rescues persistently stuck ones after wakes", () => {
   const busyBlocked = {
     ...baseInput(),
     busy: true,
     viewBlockedReason: "history-empty",
     viewBlockedSinceMs: 10 * 60_000 - 120_000,
+    wakeAttempts: 1,
   };
   assert.equal(evaluateHealthReload({ ...busyBlocked, taskMode: true }).shouldReload, false);
+  assert.deepEqual(
+    evaluateHealthReload({
+      ...busyBlocked,
+      taskMode: true,
+      wakeAttempts: 2,
+      viewBlockedSinceMs: 10 * 60_000 - 185_000,
+    }),
+    { shouldReload: true, reason: "view-blocked:history-empty" },
+  );
   assert.deepEqual(evaluateHealthReload({ ...busyBlocked, busy: false }), {
     shouldReload: true,
     reason: "view-blocked:history-empty",

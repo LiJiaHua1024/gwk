@@ -1,6 +1,6 @@
 // Builds the versioned browser-injected page agent script (window.__gwkAgent).
 // Pure JS string so it injects identically into any Chromium page with zero bundler dependency.
-export const PAGE_AGENT_VERSION = 1;
+export const PAGE_AGENT_VERSION = 2;
 
 export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string {
   return `(() => {
@@ -96,6 +96,19 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
     return true;
   };
 
+  const queryButtons = () => {
+    const out = Array.from(document.querySelectorAll("button"));
+    const visit = (root) => {
+      for (const el of Array.from(root.querySelectorAll("*"))) {
+        if (el.shadowRoot) {
+          out.push(...Array.from(el.shadowRoot.querySelectorAll("button")));
+          visit(el.shadowRoot);
+        }
+      }
+    };
+    visit(document);
+    return out;
+  };
   const responses = () => Array.from(document.querySelectorAll("model-response"));
   const composers = () => Array.from(document.querySelectorAll('rich-textarea [contenteditable="true"][role="textbox"], rich-textarea div[contenteditable="true"], div[contenteditable="true"][role="textbox"]')).filter(visible);
   const composerOne = () => composers()[0] || null;
@@ -103,7 +116,7 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
   const historyEl = () => Array.from(document.querySelectorAll('infinite-scroller[data-test-id="chat-history-container"]')).filter(visible)[0] || null;
 
   const isDone = (el) => Array.from(el.querySelectorAll("button")).some((b) => ["复制", "Copy"].includes(label(b)));
-  const isBusy = () => Array.from(document.querySelectorAll("button")).some((b) => /停止|Stop/i.test(label(b) || text(b)) && visibleGeometry(b));
+  const isBusy = () => queryButtons().some((b) => /停止|Stop/i.test(label(b) || text(b)) && visibleGeometry(b));
 
   const walkElements = (root) => {
     const out = [];
@@ -170,12 +183,12 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
     const lastMr = mrs[mrs.length - 1];
     return !!(lastMr && b.closest && b.closest("model-response") === lastMr);
   };
-  const visibleAllowButtons = () => Array.from(document.querySelectorAll("button"))
+  const visibleAllowButtons = () => queryButtons()
     .filter((b) => !b.disabled && b.getAttribute("aria-disabled") !== "true" && allowRankOf(b) > 0)
     .filter((b) => visible(b));
   const allowButtons = () => {
     const vis = visibleAllowButtons();
-    const extra = Array.from(document.querySelectorAll("button"))
+    const extra = queryButtons()
       .filter((b) => allowRankOf(b) > 0 && !vis.includes(b) && isFallbackPendingBtn(b));
     return [...vis, ...extra];
   };
@@ -195,9 +208,13 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
       if (r >= bestRank) { best = b; bestRank = r; }
     }
     st.lastClickAt = now;
-    st.approved++;
-    best.click();
-    return 1;
+    try {
+      best.click();
+      st.approved++;
+      return 1;
+    } catch {
+      return 0;
+    }
   };
 
   const isSubmitBtn = (b) => /^(提交|Submit)$/i.test(text(b)) && !b.disabled;

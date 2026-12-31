@@ -22,6 +22,7 @@ export interface HealthInput {
   skeletonSinceMs: number;
   viewBlockedReason: string | null;
   viewBlockedSinceMs: number;
+  wakeAttempts?: number;
   responses?: number;
   pendingAllows?: number;
   sidebarSelfRunning?: boolean | null;
@@ -98,15 +99,22 @@ export function evaluateHealthReload(input: HealthInput): ReloadDecision {
 
   if (
     enabled["health.viewBlockedReload"] &&
-    !input.busy &&
     input.viewBlockedReason &&
     thresholds.viewBlockedReloadSec > 0 &&
-    input.viewBlockedSinceMs > 0 &&
-    nowMs - input.viewBlockedSinceMs >= thresholds.viewBlockedReloadSec * 1000
+    input.viewBlockedSinceMs > 0
   ) {
-    const g = gate();
-    if (!g.allowed) return { shouldReload: false, reason: g.reason || null, budgetExhausted: g.reason === "reload-budget-exhausted" };
-    return { shouldReload: true, reason: `view-blocked:${input.viewBlockedReason}` };
+    const blockedMs = nowMs - input.viewBlockedSinceMs;
+    const idleReady = !input.busy && blockedMs >= thresholds.viewBlockedReloadSec * 1000;
+    const stuckBusyReady =
+      input.busy &&
+      WAKEABLE_VIEW_BLOCKS.has(input.viewBlockedReason) &&
+      (input.wakeAttempts ?? 0) >= 2 &&
+      blockedMs >= Math.max(180_000, thresholds.viewBlockedReloadSec * 3 * 1000);
+    if (idleReady || stuckBusyReady) {
+      const g = gate();
+      if (!g.allowed) return { shouldReload: false, reason: g.reason || null, budgetExhausted: g.reason === "reload-budget-exhausted" };
+      return { shouldReload: true, reason: `view-blocked:${input.viewBlockedReason}` };
+    }
   }
 
   // Catch stale Gemini client views (including task tabs) where the tab's own sidebar reports
