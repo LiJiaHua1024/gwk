@@ -30,7 +30,7 @@ export const DEFAULT_THRESHOLDS: GwkThresholds = {
   loadingGraceMin: 3,
   reopenCooldownMin: 3,
   maxOpensPerCycle: 3,
-  pinnedProbeIntervalSec: 120,
+  pinnedProbeIntervalSec: 0,
   diskGraceMin: 8,
   diskCooldownMin: 180,
   driveGrantCooldownMin: 15,

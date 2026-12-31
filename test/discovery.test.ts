@@ -122,3 +122,36 @@ test("planDiscovery: does not exceed maxOpenTabs for pinWatch or pinned_running 
   });
   assert.equal(plan.openItems.length, 0);
 });
+
+test("planDiscovery: keeps manually closed and idle auto-closed chats closed until actively running", () => {
+  const sidebar: SidebarItem[] = [
+    { id: "m-idle", title: "Manual Idle", href: "/app/m-idle", pinned: false, running: false },
+    { id: "m-run", title: "Manual Running", href: "/app/m-run", pinned: true, running: true },
+    { id: "a-idle", title: "Auto Idle", href: "/app/a-idle", pinned: false, running: false },
+    { id: "b-idle", title: "Old Idle", href: "/app/b-idle", pinned: false, running: false },
+  ];
+  const state = emptyDiscoveryState();
+  state.seenIds = ["m-idle", "m-run", "a-idle"];
+  state.manualClosedAt = { "m-idle": 1000, "m-run": 1000 };
+  state.autoClosedAt = { "a-idle": 1000 };
+
+  const plan = planDiscovery({
+    sidebarItems: sidebar,
+    targets: [],
+    tabInfos: new Map(),
+    pinWatchIds: new Set(),
+    autoOpenEnabled: true,
+    memoryReclaimEnabled: true,
+    dedupeEnabled: true,
+    state,
+    thresholds: { ...DEFAULT_THRESHOLDS, maxOpenTabs: 10, reopenCooldownMin: 1, pinnedProbeIntervalSec: 0 },
+    nowMs: 600_000,
+    convOf,
+    seedIdleBaseline: true,
+  });
+
+  assert.deepEqual(plan.openItems.map((i) => ({ id: i.id, reason: i.reason })), [{ id: "m-run", reason: "pinned_running" }]);
+  assert.equal(plan.nextState.manualClosedAt?.["m-run"], undefined);
+  assert.equal(Boolean(plan.nextState.manualClosedAt?.["m-idle"]), true);
+  assert.equal(plan.nextState.seenIds.includes("b-idle"), true);
+});

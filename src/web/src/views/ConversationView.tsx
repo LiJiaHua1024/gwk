@@ -22,6 +22,7 @@ export function ConversationView({
   const [msg, setMsg] = useState("");
   const [sending, setSending] = useState(false);
   const [shotTick, setShotTick] = useState(Date.now());
+  const [shotLoading, setShotLoading] = useState(false);
   const [shotError, setShotError] = useState(false);
   const [goalInput, setGoalInput] = useState(conv?.goal?.condition || "");
   const [wakeInput, setWakeInput] = useState(conv?.goal?.wakeCommand || "");
@@ -32,6 +33,7 @@ export function ConversationView({
     setGoalInput(conv?.goal?.condition || "");
     setWakeInput(conv?.goal?.wakeCommand || "");
     setShotError(false);
+    setShotLoading(!!conv?.open);
     setShotTick(Date.now());
   }, [conv?.id]);
 
@@ -180,19 +182,32 @@ export function ConversationView({
           )}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <h3 style={{ margin: 0, fontSize: 15 }}>页面截图</h3>
-            <button className="btn" onClick={() => { setShotError(false); setShotTick(Date.now()); }}>
-              <RefreshCw size={13} /> 重新截图
+            <button
+              className="btn"
+              disabled={!conv.open || shotLoading}
+              onClick={() => {
+                setShotError(false);
+                setShotLoading(true);
+                setShotTick(Date.now());
+              }}
+            >
+              <RefreshCw size={13} className={shotLoading ? "spin" : ""} /> {shotLoading ? "截图中" : "重新截图"}
             </button>
           </div>
           {conv.open ? (
             shotError ? (
-              <div className="code-box empty-line">截图暂不可用</div>
+              <div className="code-box empty-line">截图暂不可用（页面渲染繁忙或超时，可稍后重试）</div>
             ) : (
               <img
                 key={shotTick}
                 src={`/api/conversations/${conv.id}/screenshot?fresh=1&t=${shotTick}`}
                 alt="conversation screenshot"
-                onError={() => setShotError(true)}
+                onLoad={() => setShotLoading(false)}
+                onError={() => {
+                  setShotLoading(false);
+                  setShotError(true);
+                  notify("截图失败或超时", "error");
+                }}
                 style={{ width: "100%", borderRadius: 14, border: "1px solid var(--md-outline-variant)", background: "var(--md-surface-container)" }}
               />
             )

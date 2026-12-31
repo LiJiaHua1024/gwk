@@ -4,6 +4,7 @@ export interface DiscoveryState {
   seenIds: string[];
   openedAt: Record<string, number>;
   autoClosedAt: Record<string, number>;
+  manualClosedAt?: Record<string, number>;
   tabFirstSeenAt: Record<string, number>;
   lastPinnedProbeIdx: number;
   lastPinnedProbeAt: number;
@@ -14,6 +15,7 @@ export function emptyDiscoveryState(): DiscoveryState {
     seenIds: [],
     openedAt: {},
     autoClosedAt: {},
+    manualClosedAt: {},
     tabFirstSeenAt: {},
     lastPinnedProbeIdx: 0,
     lastPinnedProbeAt: 0,
@@ -58,6 +60,7 @@ export function planDiscovery({
   thresholds,
   nowMs,
   convOf,
+  seedIdleBaseline = false,
 }: {
   sidebarItems: SidebarItem[];
   targets: { id: string; url: string }[];
@@ -70,16 +73,26 @@ export function planDiscovery({
   thresholds: GwkThresholds;
   nowMs: number;
   convOf: (url: string) => string | null;
+  seedIdleBaseline?: boolean;
 }): DiscoveryPlan {
   const nextState: DiscoveryState = {
     seenIds: [...rawState.seenIds],
     openedAt: { ...rawState.openedAt },
     autoClosedAt: { ...rawState.autoClosedAt },
+    manualClosedAt: { ...(rawState.manualClosedAt || {}) },
     tabFirstSeenAt: { ...rawState.tabFirstSeenAt },
     lastPinnedProbeIdx: rawState.lastPinnedProbeIdx || 0,
     lastPinnedProbeAt: rawState.lastPinnedProbeAt || 0,
   };
   const seen = new Set(nextState.seenIds);
+  const manualClosed = nextState.manualClosedAt!;
+
+  // Clear manual-close suppression automatically once a conversation becomes actively running again.
+  for (const item of sidebarItems) {
+    if (item.running && manualClosed[item.id]) {
+      delete manualClosed[item.id];
+    }
+  }
 
   const byConv = new Map<string, { id: string; url: string }[]>();
   const activeTargetIds = new Set<string>();
@@ -147,33 +160,42 @@ export function planDiscovery({
       if (item.pinned && item.running) trySchedule(item, "pinned_running");
     }
 
-    // Reopen previously closed conversations that moved back near the top after cooldown.
+    // Reopen previously closed conversations ONLY if they are actively running again after cooldown.
+    // Idle closed conversations (especially manually closed ones) stay closed until genuinely active.
     for (const item of topRecent) {
       if (slotsLeft() <= 0) break;
+      if (!item.running) continue;
+      if (manualClosed[item.id]) continue;
       const closedAt = nextState.autoClosedAt[item.id] || 0;
       if (closedAt > 0 && nowMs - closedAt >= thresholds.reopenCooldownMin * 60_000) {
         trySchedule(item, "reopen");
       }
     }
 
-    // Open brand-new recent conversations; older unseen items beyond topWindow are recorded without opening.
+    // Open brand-new recent conversations (or actively running ones).
+    // On an empty initial baseline scan, seed idle history without mass-opening unrelated chats.
     for (let idx = 0; idx < recentItems.length; idx++) {
       const item = recentItems[idx];
       if (seen.has(item.id)) continue;
+      if (manualClosed[item.id] && !item.running) continue;
+      if (seedIdleBaseline && !item.running) {
+        seen.add(item.id);
+        nextState.seenIds.push(item.id);
+        continue;
+      }
       if (idx >= thresholds.topWindow) {
         seen.add(item.id);
         nextState.seenIds.push(item.id);
         continue;
       }
       if (slotsLeft() <= 0 && !byConv.has(item.id)) {
-        // Leave unseen? No — wait until a slot opens rather than permanently skipping it!
         continue;
       }
       trySchedule(item, "new");
     }
 
-    // Low-frequency round-robin probe for pinned items not marked pinWatch (only when there is spare tab headroom).
-    const probeCandidates = pinnedItems.filter((i) => !pinWatchIds.has(i.id) && !byConv.has(i.id));
+    // Optional low-frequency round-robin probe for pinned items (disabled by default: pinnedProbeIntervalSec = 0).
+    const probeCandidates = pinnedItems.filter((i) => !pinWatchIds.has(i.id) && !byConv.has(i.id) && !manualClosed[i.id]);
     if (
       probeCandidates.length > 0 &&
       slotsLeft() > 0 &&
@@ -238,6 +260,9 @@ export function planDiscovery({
 
   for (const [id, ts] of Object.entries(nextState.autoClosedAt)) {
     if (nowMs - ts > 24 * 3600_000) delete nextState.autoClosedAt[id];
+  }
+  for (const [id, ts] of Object.entries(manualClosed)) {
+    if (nowMs - ts > 7 * 24 * 3600_000) delete manualClosed[id];
   }
 
   return { openItems, closeTargetIds, nextState };

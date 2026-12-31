@@ -14,7 +14,7 @@ import { GwkStore, type TurnRecord } from "../store/db.js";
 import { resolveEffectiveModules } from "../shared/modules.js";
 import { parseSentinels } from "../shared/sentinel.js";
 import { emptyDiscoveryState, planDiscovery, type DiscoveryState, type TabRuntimeInfo } from "../modules/discovery.js";
-import { evaluateHealthReload, planDriftRecovery, type DriftState } from "../modules/health.js";
+import { evaluateHealthReload, canReload, planDriftRecovery, type DriftState } from "../modules/health.js";
 import { reconcileContinueDelivery, sendExactTextViaCdp, type ContinueJournal } from "../modules/continuation.js";
 import { cleanupRemoteData, type DiskCleanupResult } from "../modules/sandbox.js";
 import { classifyTurn, runShellHook, sendNotifyWebhook } from "../modules/supervision.js";
@@ -84,6 +84,7 @@ interface TabActor {
   viewBlockedSinceMs: number;
   noticeKey: string | null;
   noticeStableTicks: number;
+  consecutiveTimeouts?: number;
   drift?: DriftState;
   respChangedAt: Map<string, number>;
   respCache: Map<string, { text: string; textHash: string; done: boolean }>;
@@ -136,6 +137,7 @@ export class GwkEngine extends EventEmitter {
   private classifyActive = 0;
   private classifyQueue: (() => void)[] = [];
   private lastDiskGlobalAt = 0;
+  private lastGlobalHungReloadAt = 0;
 
   constructor({
     dataDir = defaultDataDir(),
@@ -512,6 +514,7 @@ export class GwkEngine extends EventEmitter {
       const url = buildConvUrl(convId, origin);
       const target = await createTarget(this.config.cdpPort, url);
       this.discoveryState.openedAt[convId] = Date.now();
+      if (this.discoveryState.manualClosedAt) delete this.discoveryState.manualClosedAt[convId];
       this.store.setKv("discoveryState", this.discoveryState);
       this.store.upsertConversation({ id: convId, url });
       if (target.webSocketDebuggerUrl) {
@@ -532,6 +535,9 @@ export class GwkEngine extends EventEmitter {
     if (!actor) return false;
     await closeTarget(this.config.cdpPort, actor.target.id);
     this.detachActor(actor.target.id);
+    if (!this.discoveryState.seenIds.includes(convId)) this.discoveryState.seenIds.push(convId);
+    this.discoveryState.manualClosedAt = { ...(this.discoveryState.manualClosedAt || {}), [convId]: Date.now() };
+    this.store.setKv("discoveryState", this.discoveryState);
     this.audit({ convId, category: "manual", action: "tab.close", outcome: "ok", summary: "已关闭浏览器标签页（云端会话历史保留）" });
     this.emitState();
     return true;
@@ -992,10 +998,22 @@ export class GwkEngine extends EventEmitter {
           }, timeoutMs);
         }),
       ]);
+      actor.consecutiveTimeouts = 0;
     } catch (e) {
       const eff = this.effectiveFor(actor.convId);
       if (isHungRendererError(e) && eff["health.hungRendererReload"]) {
-        await this.triggerReload(actor, "hung-renderer").catch(() => {});
+        actor.consecutiveTimeouts = (actor.consecutiveTimeouts || 0) + 1;
+        const nowMs = Date.now();
+        const convId = actor.convId || actor.boundConvId;
+        const recent = convId ? this.store.getReloadTimestamps(convId, nowMs - 3600_000) : [];
+        const gate = canReload(recent, nowMs, this.config.thresholds.maxReloadsPerHour, this.config.thresholds.reloadCooldownMin);
+        const globalReady = nowMs - this.lastGlobalHungReloadAt >= 20_000;
+        // Require 2 consecutive timeouts, honor per-tab budget/cooldown, and pace global reloads so host spikes cannot cause reload storms.
+        if (actor.consecutiveTimeouts >= 2 && gate.allowed && globalReady) {
+          actor.consecutiveTimeouts = 0;
+          this.lastGlobalHungReloadAt = nowMs;
+          await this.triggerReload(actor, "hung-renderer").catch(() => {});
+        }
       }
     } finally {
       if (timer) clearTimeout(timer);
@@ -1727,6 +1745,7 @@ export class GwkEngine extends EventEmitter {
       thresholds: this.config.thresholds,
       nowMs: Date.now(),
       convOf: (url) => convIdFromUrl(url, this.config.urlMatch),
+      seedIdleBaseline: this.discoveryState.seenIds.length === 0,
     });
     this.discoveryState = plan.nextState;
     this.store.setKv("discoveryState", this.discoveryState);
