@@ -1,0 +1,143 @@
+import type { GwkThresholds, ModuleId } from "../shared/types.js";
+
+export interface ReloadDecision {
+  shouldReload: boolean;
+  reason: string | null;
+  budgetExhausted?: boolean;
+}
+
+export interface HealthInput {
+  enabled: Record<ModuleId, boolean>;
+  thresholds: GwkThresholds;
+  nowMs: number;
+  busy: boolean;
+  taskMode: boolean;
+  hasComposer: boolean;
+  loginLost: boolean;
+  domSilentMs: number;
+  silentMs: number;
+  netArmed: boolean;
+  openStreams: number;
+  netSilentMs: number;
+  skeletonSinceMs: number;
+  viewBlockedReason: string | null;
+  viewBlockedSinceMs: number;
+  recentReloadTs: number[];
+}
+
+export function canReload(recentReloadTs: number[], nowMs: number, maxPerHour: number, cooldownMin: number): { allowed: boolean; reason?: string } {
+  if (maxPerHour <= 0) return { allowed: false, reason: "reload-budget-zero" };
+  const inHour = recentReloadTs.filter((ts) => nowMs - ts < 3600_000);
+  if (inHour.length >= maxPerHour) return { allowed: false, reason: "reload-budget-exhausted" };
+  const last = inHour.length ? Math.max(...inHour) : 0;
+  if (last > 0 && nowMs - last < cooldownMin * 60_000) return { allowed: false, reason: "reload-cooldown" };
+  return { allowed: true };
+}
+
+/**
+ * Pure evaluator for all page-level self-healing reload rules.
+ * Preserves the hard-won <crust-task> (taskMode) exemption for dead-stream & silent-busy reloads.
+ */
+export function evaluateHealthReload(input: HealthInput): ReloadDecision {
+  const { enabled, thresholds, nowMs, recentReloadTs } = input;
+  const gate = () => canReload(recentReloadTs, nowMs, thresholds.maxReloadsPerHour, thresholds.reloadCooldownMin);
+
+  if (
+    enabled["health.skeletonReload"] &&
+    !input.loginLost &&
+    !input.hasComposer &&
+    !input.busy &&
+    thresholds.skeletonReloadSec > 0 &&
+    input.skeletonSinceMs > 0 &&
+    nowMs - input.skeletonSinceMs >= thresholds.skeletonReloadSec * 1000
+  ) {
+    const g = gate();
+    if (!g.allowed) return { shouldReload: false, reason: g.reason || null, budgetExhausted: g.reason === "reload-budget-exhausted" };
+    return { shouldReload: true, reason: "skeleton" };
+  }
+
+  if (
+    enabled["health.viewBlockedReload"] &&
+    input.viewBlockedReason &&
+    thresholds.viewBlockedReloadSec > 0 &&
+    input.viewBlockedSinceMs > 0 &&
+    nowMs - input.viewBlockedSinceMs >= thresholds.viewBlockedReloadSec * 1000
+  ) {
+    const g = gate();
+    if (!g.allowed) return { shouldReload: false, reason: g.reason || null, budgetExhausted: g.reason === "reload-budget-exhausted" };
+    return { shouldReload: true, reason: `view-blocked:${input.viewBlockedReason}` };
+  }
+
+  // Computer-use task pages (<crust-task>) run long cloud actions with zero open stream requests.
+  if (!input.taskMode && input.busy) {
+    if (
+      enabled["health.netStallReload"] &&
+      thresholds.netStallMin > 0 &&
+      input.netArmed &&
+      input.openStreams === 0 &&
+      input.netSilentMs >= thresholds.netStallMin * 60_000 &&
+      input.domSilentMs >= thresholds.netStallMin * 60_000
+    ) {
+      const g = gate();
+      if (!g.allowed) return { shouldReload: false, reason: g.reason || null, budgetExhausted: g.reason === "reload-budget-exhausted" };
+      return { shouldReload: true, reason: "net-stall" };
+    }
+
+    if (
+      enabled["health.silentBusyReload"] &&
+      thresholds.silentBusyReloadMin > 0 &&
+      input.silentMs >= thresholds.silentBusyReloadMin * 60_000
+    ) {
+      const g = gate();
+      if (!g.allowed) return { shouldReload: false, reason: g.reason || null, budgetExhausted: g.reason === "reload-budget-exhausted" };
+      return { shouldReload: true, reason: "silent-busy" };
+    }
+  }
+
+  return { shouldReload: false, reason: null };
+}
+
+export interface DriftState {
+  attempts: number;
+  lastAttemptAt: number;
+}
+
+export function planDriftRecovery(
+  state: DriftState | undefined,
+  nowMs: number,
+  maxAttempts = 3,
+  cooldownMs = 30_000,
+): { action: "navigate" | "wait" | "give_up"; nextState: DriftState } {
+  const cur = state || { attempts: 0, lastAttemptAt: 0 };
+  if (cur.attempts >= maxAttempts) return { action: "give_up", nextState: cur };
+  if (cur.lastAttemptAt > 0 && nowMs - cur.lastAttemptAt < cooldownMs) return { action: "wait", nextState: cur };
+  return {
+    action: "navigate",
+    nextState: { attempts: cur.attempts + 1, lastAttemptAt: nowMs },
+  };
+}
+
+export function planDuplicateTabClose(
+  targets: { id: string; url: string }[],
+  convOf: (url: string) => string | null,
+  preferredTargetByConv: Map<string, string>,
+): { targetId: string; convId: string }[] {
+  const groups = new Map<string, { id: string; url: string }[]>();
+  for (const t of targets) {
+    const conv = convOf(t.url);
+    if (!conv) continue;
+    const list = groups.get(conv) || [];
+    list.push(t);
+    groups.set(conv, list);
+  }
+  const toClose: { targetId: string; convId: string }[] = [];
+  for (const [convId, list] of groups) {
+    if (list.length < 2) continue;
+    const preferred = preferredTargetByConv.get(convId);
+    const keeper = list.find((t) => t.id === preferred) || list[0];
+    for (const t of list) {
+      if (t.id !== keeper.id) toClose.push({ targetId: t.id, convId });
+    }
+  }
+  return toClose;
+}

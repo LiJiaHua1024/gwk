@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Mock Gemini Work</title>
+  <style>
+    body { font-family: sans-serif; margin: 0; display: grid; grid-template-columns: 220px 1fr; height: 100vh; }
+    aside { background: #f0f4f9; padding: 12px; }
+    main { display: flex; flex-direction: column; padding: 12px; overflow: auto; }
+    infinite-scroller { display: block; flex: 1; overflow: auto; }
+    model-response, user-query { display: block; padding: 10px; margin: 8px 0; border: 1px solid #d0d7de; border-radius: 10px; white-space: pre-wrap; }
+    .perm-group button { margin-right: 8px; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div data-pinned="true" class="pinned-section">
+      <gem-nav-list-item data-conversation-id="c_pinned-1" data-pinned="true">
+        <a href="/app/pinned-1">Pinned Task</a>
+      </gem-nav-list-item>
+    </div>
+    <gem-nav-list-item data-conversation-id="c_conv-alpha">
+      <a href="/app/conv-alpha" aria-current="page">Alpha Work</a>
+    </gem-nav-list-item>
+  </aside>
+
+  <main>
+    <chat-window class="is-remy-mode">
+      <infinite-scroller id="history" data-test-id="chat-history-container">
+        <user-query id="u1" jslog="foo BardVeMetadataKey:WyJjX2NvbnYtYWxwaGEiXQ==;">
+          <div class="query-content">开始跑测试</div>
+        </user-query>
+      </infinite-scroller>
+      <input-area-v2>
+        <rich-textarea>
+          <div id="composer" contenteditable="true" role="textbox" data-placeholder="Ask Gemini"></div>
+        </rich-textarea>
+        <button id="send-btn" aria-label="发送">发送</button>
+      </input-area-v2>
+    </chat-window>
+  </main>
+
+  <script>
+    window.__clicks = [];
+    window.__sentMessages = [];
+    const hist = document.getElementById("history");
+    const composer = document.getElementById("composer");
+    const sendBtn = document.getElementById("send-btn");
+
+    const addJslog = (id) => "BardVeMetadataKey:" + btoa(JSON.stringify([id])) + ";";
+
+    window.__addResponse = (rid, text, opts = {}) => {
+      const mr = document.createElement("model-response");
+      mr.setAttribute("jslog", addJslog(rid));
+      const body = document.createElement("div");
+      body.textContent = text;
+      mr.appendChild(body);
+      if (opts.done !== false) {
+        const cp = document.createElement("button");
+        cp.setAttribute("aria-label", "复制");
+        cp.textContent = "复制";
+        mr.appendChild(cp);
+      }
+      hist.appendChild(mr);
+      return mr;
+    };
+
+    window.__addPermissionCard = () => {
+      const box = document.createElement("div");
+      box.className = "perm-group";
+      for (const lbl of ["Don't allow", "Allow once", "Allow for this chat"]) {
+        const b = document.createElement("button");
+        b.textContent = lbl;
+        b.onclick = () => {
+          window.__clicks.push(lbl);
+          for (const x of box.querySelectorAll("button")) x.disabled = true;
+        };
+        box.appendChild(b);
+      }
+      hist.appendChild(box);
+    };
+
+    window.__addBreakDialog = () => {
+      const d = document.createElement("mat-dialog-container");
+      d.setAttribute("role", "dialog");
+      d.innerHTML = "<p>休息一下，你已经与 Gemini 聊了好一会儿</p>";
+      const ok = document.createElement("button");
+      ok.textContent = "知道了";
+      ok.onclick = () => { window.__clicks.push("break:知道了"); d.remove(); };
+      d.appendChild(ok);
+      document.body.appendChild(d);
+    };
+
+    window.__addMultiButtonDialog = () => {
+      const d = document.createElement("div");
+      d.setAttribute("role", "dialog");
+      d.innerHTML = "<p>确认删除？</p>";
+      const b1 = document.createElement("button"); b1.textContent = "取消";
+      const b2 = document.createElement("button"); b2.textContent = "删除";
+      b1.onclick = () => window.__clicks.push("danger:取消");
+      b2.onclick = () => window.__clicks.push("danger:删除");
+      d.append(b1, b2);
+      document.body.appendChild(d);
+    };
+
+    window.__addTurnError = (msg) => {
+      const el = document.createElement("div");
+      el.setAttribute("role", "alert");
+      el.textContent = msg;
+      hist.appendChild(el);
+      return el;
+    };
+
+    sendBtn.addEventListener("click", () => {
+      const val = (composer.innerText || composer.textContent || "").trim();
+      if (!val) return;
+      window.__sentMessages.push(val);
+      composer.innerHTML = "";
+      const u = document.createElement("user-query");
+      u.setAttribute("jslog", addJslog("c_conv-alpha"));
+      const q = document.createElement("div");
+      q.className = "query-content";
+      q.textContent = val;
+      u.appendChild(q);
+      hist.appendChild(u);
+
+      // Simulate busy -> brief generation so continueEcho sees real turn start.
+      const stop = document.createElement("button");
+      stop.id = "stop-btn";
+      stop.setAttribute("aria-label", "停止");
+      stop.textContent = "停止";
+      document.body.appendChild(stop);
+      setTimeout(() => stop.remove(), 400);
+    });
+  </script>
+</body>
+</html>

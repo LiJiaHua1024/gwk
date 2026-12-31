@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-test/
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.env
+config.local.json
+chrome-profile/
+.DS_Store

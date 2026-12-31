@@ -1,0 +1,1305 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+import { CdpSession, closeTarget, createTarget, fetchCdpVersion, isHungRendererError, listTargets, sleep, type CdpTarget } from "../cdp/client.js";
+import { ensureBrowser } from "../cdp/chrome.js";
+import { FocusLease } from "../cdp/focus-lease.js";
+import { buildPageAgentScript } from "../cdp/page-agent.js";
+import { buildConvUrl, convIdFromUrl, defaultConfigPath, defaultDataDir, isValidConvId, loadConfig, mergeConfig, saveConfigAtomic } from "./config.js";
+import { matchDiskFull, matchRetryableError } from "./error-patterns.js";
+import { GwkStore, type TurnRecord } from "../store/db.js";
+import { resolveEffectiveModules } from "../shared/modules.js";
+import { parseSentinels } from "../shared/sentinel.js";
+import { emptyDiscoveryState, planDiscovery, type DiscoveryState, type TabRuntimeInfo } from "../modules/discovery.js";
+import { evaluateHealthReload, planDriftRecovery, type DriftState } from "../modules/health.js";
+import { reconcileContinueDelivery, sendExactTextViaCdp, type ContinueJournal } from "../modules/continuation.js";
+import { cleanupRemoteData, type DiskCleanupResult } from "../modules/sandbox.js";
+import { classifyTurn, runShellHook, sendNotifyWebhook } from "../modules/supervision.js";
+import type {
+  AuditEntry,
+  ConversationMode,
+  ConversationRuntime,
+  DaemonSnapshot,
+  DiagnosticsSnapshot,
+  GwkConfig,
+  ModuleId,
+  SidebarItem,
+} from "../shared/types.js";
+
+const STREAM_URL_RE = /StreamGenerate|processSession|batchexecute|\/_\/BardChatUi\/data\//i;
+const sha1 = (s: string) => crypto.createHash("sha1").update(s).digest("hex");
+
+interface ResponseSnap {
+  key: string;
+  idx: number;
+  textHash: string;
+  len: number;
+  done: boolean;
+  precedingUsers: number;
+}
+
+interface PageSnap {
+  version: number;
+  documentId: string;
+  url: string;
+  readyState: string;
+  visible: string;
+  approved: number;
+  choices: number;
+  lastChoice: string;
+  breaksDismissed: number;
+  pending: number;
+  choicePending: boolean;
+  busy: boolean;
+  taskMode: boolean;
+  mode: ConversationMode;
+  modeReason: string;
+  hasBox: boolean;
+  loginLost: boolean;
+  domSilentMs: number;
+  turnNotice: { text: string; key: string } | null;
+  userCount: number;
+  lastUserTextHash: string | null;
+  responseCount: number;
+  responses: ResponseSnap[];
+}
+
+interface TabActor {
+  target: CdpTarget;
+  session: CdpSession;
+  convId: string | null;
+  boundConvId: string | null;
+  ticking: boolean;
+  lastActivityAt: number;
+  lastApproved: number;
+  lastChoices: number;
+  lastBreaks: number;
+  skeletonSinceMs: number;
+  viewBlockedReason: string | null;
+  viewBlockedSinceMs: number;
+  noticeKey: string | null;
+  noticeStableTicks: number;
+  drift?: DriftState;
+  respChangedAt: Map<string, number>;
+  respCache: Map<string, { text: string; textHash: string; done: boolean }>;
+  netArmed: boolean;
+  netOpen: Set<string>;
+  netLastAt: number;
+  diskFullAt: number;
+  diskReason: string | null;
+  lastDiskCleanupAt: number;
+  cleaningDisk: boolean;
+  memoryMb: number | null;
+  lastMemAt: number;
+  lastShotAt: number;
+  runtime: ConversationRuntime | null;
+  unsubNet: (() => void)[];
+}
+
+export class GwkEngine extends EventEmitter {
+  readonly version = "0.1.0";
+  readonly dataDir: string;
+  readonly configPath: string;
+  readonly screenshotDir: string;
+  readonly store: GwkStore;
+  readonly focusLease = new FocusLease();
+  readonly startedAt = Date.now();
+  config: GwkConfig;
+
+  private tabs = new Map<string, TabActor>();
+  private actorsByConv = new Map<string, string>();
+  private cdpConnected = false;
+  private running = false;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeCycle: Promise<void> | null = null;
+  private lastDiscoveryAt: number | null = null;
+  private discoveryState: DiscoveryState;
+  private lastSidebar: SidebarItem[] = [];
+  private lastSidebarStrategy = "none";
+  private pageAgentScript: string;
+  private classifyActive = 0;
+  private classifyQueue: (() => void)[] = [];
+  private lastDiskGlobalAt = 0;
+
+  constructor({
+    dataDir = defaultDataDir(),
+    configPath = defaultConfigPath(dataDir),
+    dbPath = path.join(dataDir, "gwk.sqlite"),
+    initialConfig,
+  }: {
+    dataDir?: string;
+    configPath?: string;
+    dbPath?: string;
+    initialConfig?: GwkConfig;
+  } = {}) {
+    super();
+    this.dataDir = dataDir;
+    this.configPath = configPath;
+    this.screenshotDir = path.join(dataDir, "screenshots");
+    fs.mkdirSync(this.screenshotDir, { recursive: true });
+    this.config = initialConfig ?? loadConfig(configPath);
+    this.store = new GwkStore(dbPath);
+    this.discoveryState = this.store.getKv<DiscoveryState>("discoveryState", emptyDiscoveryState());
+    this.pageAgentScript = buildPageAgentScript(this.config.urlMatch);
+  }
+
+  private emitState(): void {
+    this.emit("snapshot", this.getSnapshot());
+  }
+
+  private audit(entry: Omit<AuditEntry, "ts"> & { ts?: number }): AuditEntry {
+    if (!this.running) return { ...entry, ts: entry.ts ?? Date.now() };
+    const saved = this.store.addAudit({ ...entry, ts: entry.ts ?? Date.now() });
+    this.emit("audit", saved);
+    return saved;
+  }
+
+  async start(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    if (this.config.autoLaunch) {
+      try {
+        const res = await ensureBrowser({ port: this.config.cdpPort, headless: this.config.headless });
+        if (res.launched) {
+          this.audit({ convId: null, category: "system", action: "chrome.launch", outcome: "ok", summary: `已启动专用浏览器（CDP ${this.config.cdpPort}）` });
+        }
+      } catch (e) {
+        this.audit({ convId: null, category: "system", action: "chrome.launch", outcome: "error", summary: String((e as Error)?.message || e) });
+      }
+    }
+    this.audit({ convId: null, category: "system", action: "daemon.start", outcome: "ok", summary: `gwk ${this.version} 已启动（API ${this.config.apiHost}:${this.config.apiPort}）` });
+    this.scheduleLoop(50);
+  }
+
+  async stop(): Promise<void> {
+    this.running = false;
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.activeCycle) {
+      await Promise.race([this.activeCycle.catch(() => {}), sleep(5000)]);
+    }
+    for (const actor of this.tabs.values()) {
+      await actor.session.eval("window.__gwkAgent && window.__gwkAgent.dispose ? window.__gwkAgent.dispose() : true").catch(() => {});
+      actor.unsubNet.forEach((fn) => fn());
+      actor.session.close();
+    }
+    this.tabs.clear();
+    this.actorsByConv.clear();
+    this.cdpConnected = false;
+    this.store.close();
+  }
+
+  updateConfig(patch: Partial<GwkConfig>): GwkConfig {
+    const prevMatch = this.config.urlMatch;
+    this.config = mergeConfig(this.config, patch);
+    saveConfigAtomic(this.config, this.configPath);
+    if (this.config.urlMatch !== prevMatch) {
+      this.pageAgentScript = buildPageAgentScript(this.config.urlMatch);
+    }
+    this.audit({ convId: null, category: "system", action: "config.update", outcome: "ok", summary: "配置已热更新" });
+    // Push updated module flags immediately to all live tabs.
+    for (const actor of this.tabs.values()) {
+      this.syncAgentFlags(actor).catch(() => {});
+    }
+    this.emitState();
+    return this.config;
+  }
+
+  setGlobalModule(id: ModuleId, enabled: boolean): GwkConfig {
+    const next = this.updateConfig({ modules: { ...this.config.modules, [id]: enabled } });
+    this.audit({ convId: null, category: "system", action: `module.${id}`, outcome: "ok", summary: `全局模块 ${id} 已设为 ${enabled ? "开启" : "关闭"}` });
+    return next;
+  }
+
+  setConversationModuleOverride(convId: string, id: ModuleId, value: boolean | null): void {
+    if (!isValidConvId(convId)) throw new Error("无效的会话 ID");
+    this.store.setModuleOverride(convId, id, value);
+    const tid = this.actorsByConv.get(convId);
+    if (tid && this.tabs.has(tid)) this.syncAgentFlags(this.tabs.get(tid)!).catch(() => {});
+    this.audit({
+      convId,
+      category: "manual",
+      action: `override.${id}`,
+      outcome: "ok",
+      summary: value === null ? `模块 ${id} 恢复跟随全局` : `模块 ${id} 覆盖为 ${value ? "开启" : "关闭"}`,
+    });
+    this.emitState();
+  }
+
+  patchConversation(convId: string, patch: { paused?: boolean; pinWatch?: boolean; modeOverride?: ConversationMode | null; goal?: string | null; wakeCommand?: string | null }): void {
+    if (!isValidConvId(convId)) throw new Error("无效的会话 ID");
+    const cur = this.store.getConversation(convId) ?? this.store.upsertConversation({ id: convId });
+    const nextGoal = patch.goal === undefined
+      ? cur.goal
+      : patch.goal === null || !patch.goal.trim()
+      ? null
+      : { condition: patch.goal.trim(), wakeCommand: patch.wakeCommand ?? cur.goal?.wakeCommand ?? null, setAt: new Date().toISOString() };
+    this.store.upsertConversation({
+      id: convId,
+      paused: patch.paused,
+      pinWatch: patch.pinWatch,
+      modeOverride: patch.modeOverride,
+      goal: nextGoal,
+    });
+    this.audit({ convId, category: "manual", action: "conversation.patch", outcome: "ok", summary: `会话设置已更新` });
+    this.emitState();
+  }
+
+  async manualReload(convId: string): Promise<boolean> {
+    const actor = this.findActorByConv(convId);
+    if (!actor) return false;
+    await this.triggerReload(actor, "manual");
+    return true;
+  }
+
+  async manualSend(convId: string, text: string): Promise<{ status: string; reason?: string }> {
+    const actor = this.findActorByConv(convId);
+    if (!actor) return { status: "blocked", reason: "tab-not-open" };
+    const clean = text.trim();
+    if (!clean) return { status: "blocked", reason: "empty-message" };
+    const res = await sendExactTextViaCdp({
+      session: actor.session,
+      focusLease: this.focusLease,
+      expectedUrl: actor.target.url,
+      turnKey: `manual:${Date.now()}`,
+      text: clean,
+      source: "manual",
+      persistJournal: () => {},
+      echoPolls: 8,
+      echoPollMs: 400,
+    });
+    this.audit({
+      convId,
+      category: "manual",
+      action: "send",
+      outcome: res.status === "sent" ? "ok" : res.status === "uncertain" ? "uncertain" : "blocked",
+      summary: res.status === "sent" ? `已手动发送：${clean.slice(0, 60)}` : `手动发送 ${res.status}：${res.reason || ""}`,
+    });
+    this.emitState();
+    return { status: res.status, reason: res.reason };
+  }
+
+  async manualOpenConversation(convId: string): Promise<boolean> {
+    if (!isValidConvId(convId)) throw new Error("无效的会话 ID");
+    const tid = this.findActorByConv(convId);
+    if (tid) return true;
+    const anyTab = [...this.tabs.values()][0];
+    const origin = anyTab ? (() => { try { return new URL(anyTab.target.url).origin; } catch { return "https://gemini.google.com"; } })() : "https://gemini.google.com";
+    const url = buildConvUrl(convId, origin);
+    const target = await createTarget(this.config.cdpPort, url);
+    this.discoveryState.openedAt[convId] = Date.now();
+    this.store.setKv("discoveryState", this.discoveryState);
+    this.store.upsertConversation({ id: convId, url });
+    this.audit({ convId, category: "manual", action: "tab.open", outcome: "ok", summary: `已打开标签页 ${target.id.slice(0, 8)}` });
+    return true;
+  }
+
+  async manualCloseConversationTab(convId: string): Promise<boolean> {
+    const actor = this.findActorByConv(convId);
+    if (!actor) return false;
+    await closeTarget(this.config.cdpPort, actor.target.id);
+    this.detachActor(actor.target.id);
+    this.audit({ convId, category: "manual", action: "tab.close", outcome: "ok", summary: "已关闭浏览器标签页（云端会话历史保留）" });
+    this.emitState();
+    return true;
+  }
+
+  async triggerDiskCleanup(dry = true, convId: string | null = null): Promise<DiskCleanupResult> {
+    const res = await cleanupRemoteData({ port: this.config.cdpPort, dry });
+    this.audit({
+      convId,
+      category: "sandbox",
+      action: dry ? "disk_cleanup.dry" : "disk_cleanup.run",
+      outcome: dry ? (res.found ? "ok" : "info") : res.ok ? "ok" : "error",
+      summary: dry
+        ? (res.found ? "已定位远程代码执行数据删除按钮（dry-run）" : `未定位到删除按钮：${res.why || ""}`)
+        : (res.ok ? "已清理远程代码执行数据" : `清理失败：${res.why || res.dialog || "unknown"}`),
+      detail: res as unknown as Record<string, unknown>,
+    });
+    if (!dry && !res.ok && convId) {
+      await this.escalate(convId, "DISK_CLEANUP_FAILED", `沙箱自动清理失败：${res.why || res.dialog || "unknown"}`);
+    }
+    return res;
+  }
+
+  async captureScreenshot(convId: string, force = false): Promise<string | null> {
+    const actor = this.findActorByConv(convId);
+    const outPath = path.join(this.screenshotDir, `${convId}.png`);
+    if (!actor) return fs.existsSync(outPath) ? outPath : null;
+    if (!force && fs.existsSync(outPath) && Date.now() - actor.lastShotAt < 8000) return outPath;
+    try {
+      const png = await actor.session.screenshotPng(12000);
+      fs.writeFileSync(outPath, png);
+      actor.lastShotAt = Date.now();
+      return outPath;
+    } catch {
+      return fs.existsSync(outPath) ? outPath : null;
+    }
+  }
+
+  async captureDiagnostics(convId?: string | null): Promise<DiagnosticsSnapshot[]> {
+    const list = convId ? [this.findActorByConv(convId)].filter(Boolean) as TabActor[] : [...this.tabs.values()];
+    const out: DiagnosticsSnapshot[] = [];
+    for (const actor of list) {
+      try {
+        const diag = await actor.session.eval<Omit<DiagnosticsSnapshot, "convId" | "tabId" | "openStreams" | "capturedAt">>(
+          "window.__gwkAgent && window.__gwkAgent.diagnostics ? window.__gwkAgent.diagnostics() : null",
+          6000,
+        );
+        if (diag) {
+          out.push({
+            ...diag,
+            convId: actor.convId,
+            tabId: actor.target.id,
+            openStreams: actor.netOpen.size,
+            capturedAt: Date.now(),
+          });
+        }
+      } catch {}
+    }
+    return out;
+  }
+
+  getSnapshot(): DaemonSnapshot {
+    const convMap = new Map<string, ConversationRuntime>();
+    for (const meta of this.store.listConversations()) {
+      const effective = resolveEffectiveModules(this.config, meta.overrides);
+      convMap.set(meta.id, {
+        id: meta.id,
+        title: meta.title || meta.id,
+        url: meta.url,
+        tabId: null,
+        open: false,
+        pinned: meta.pinned,
+        pinWatch: meta.pinWatch,
+        paused: meta.paused,
+        mode: meta.modeOverride ?? "unknown",
+        modeOverride: meta.modeOverride,
+        modeReason: meta.modeOverride ? "manual-override" : "closed",
+        status: meta.paused ? "paused" : "closed",
+        busy: false,
+        taskMode: meta.modeOverride === "task",
+        hasComposer: false,
+        loginLost: false,
+        pendingAllows: 0,
+        approvedCount: 0,
+        choiceCount: 0,
+        breakDismissCount: 0,
+        responses: 0,
+        lastResponseDone: null,
+        lastResponsePreview: "",
+        openStreams: 0,
+        domSilentSec: 0,
+        silentSec: 0,
+        reloads: 0,
+        reloadsLastHour: this.store.getReloadTimestamps(meta.id, Date.now() - 3600_000).length,
+        viewBlockedReason: null,
+        turnNotice: null,
+        lastContinueAt: null,
+        lastContinueOutcome: null,
+        lastClassification: null,
+        lastError: null,
+        memoryMb: null,
+        effectiveModules: effective,
+        overrides: meta.overrides,
+        goal: meta.goal,
+        updatedAt: meta.lastSeenAt,
+      });
+    }
+    let totalMem = 0;
+    let hasMem = false;
+    for (const actor of this.tabs.values()) {
+      if (actor.memoryMb !== null) {
+        totalMem += actor.memoryMb;
+        hasMem = true;
+      }
+      if (actor.convId && actor.runtime) {
+        convMap.set(actor.convId, actor.runtime);
+      }
+    }
+    const conversations = [...convMap.values()].sort((a, b) =>
+      Number(b.open) - Number(a.open) || Number(b.pinWatch) - Number(a.pinWatch) || Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt,
+    );
+    return {
+      version: this.version,
+      startedAt: this.startedAt,
+      uptimeSec: Math.floor((Date.now() - this.startedAt) / 1000),
+      cdpConnected: this.cdpConnected,
+      cdpPort: this.config.cdpPort,
+      openTabs: this.tabs.size,
+      maxOpenTabs: this.config.thresholds.maxOpenTabs,
+      totalMemoryMb: hasMem ? Math.round(totalMem) : null,
+      lastDiscoveryAt: this.lastDiscoveryAt,
+      config: this.config,
+      conversations,
+      recentAudit: this.store.listAudit({ limit: 80 }),
+    };
+  }
+
+  private findActorByConv(convId: string): TabActor | null {
+    const tid = this.actorsByConv.get(convId);
+    if (tid && this.tabs.has(tid)) return this.tabs.get(tid)!;
+    for (const a of this.tabs.values()) {
+      if (a.convId === convId) return a;
+    }
+    return null;
+  }
+
+  private scheduleLoop(delayMs = this.config.pollMs): void {
+    if (!this.running) return;
+    this.pollTimer = setTimeout(() => {
+      if (!this.running) return;
+      const run = this.cycle()
+        .catch((e) => {
+          if (this.running) {
+            this.audit({ convId: null, category: "system", action: "cycle.error", outcome: "error", summary: String((e as Error)?.message || e) });
+          }
+        })
+        .finally(() => {
+          this.activeCycle = null;
+          if (this.running) this.scheduleLoop(this.config.pollMs);
+        });
+      this.activeCycle = run;
+    }, delayMs);
+  }
+
+  private async cycle(): Promise<void> {
+    const ver = await fetchCdpVersion(this.config.cdpPort, 3000);
+    if (!ver) {
+      if (this.cdpConnected) {
+        this.cdpConnected = false;
+        this.emitState();
+      }
+      return;
+    }
+    this.cdpConnected = true;
+
+    const allTargets = await listTargets(this.config.cdpPort, 5000);
+    const matching = allTargets.filter((t) => t.url && t.url.includes(this.config.urlMatch));
+    const aliveIds = new Set(matching.map((t) => t.id));
+
+    for (const tid of [...this.tabs.keys()]) {
+      if (!aliveIds.has(tid)) this.detachActor(tid);
+    }
+
+    for (const t of matching) {
+      if (!this.tabs.has(t.id) && t.webSocketDebuggerUrl) {
+        await this.attachActor(t).catch(() => {});
+      } else if (this.tabs.has(t.id)) {
+        this.tabs.get(t.id)!.target = t;
+      }
+    }
+
+    // Per-tab isolated async ticks with timeout guard.
+    await Promise.allSettled([...this.tabs.values()].map((actor) => this.runTabTick(actor)));
+
+    // Discovery + strict single-tab dedupe + memory reclaim.
+    const intervalMs = Math.max(5000, this.config.thresholds.discoveryIntervalSec * 1000);
+    if (!this.lastDiscoveryAt || Date.now() - this.lastDiscoveryAt >= intervalMs) {
+      await this.runDiscoveryAndReclaim(matching);
+    }
+
+    this.emitState();
+  }
+
+  private async attachActor(target: CdpTarget): Promise<void> {
+    const session = await CdpSession.connect(target.webSocketDebuggerUrl!, { defaultTimeoutMs: Math.max(5000, this.config.thresholds.tickTimeoutMs - 5000) });
+    await session.send("Page.enable").catch(() => {});
+    await session.send("Runtime.enable").catch(() => {});
+    await session.send("Network.enable").catch(() => {});
+    await session.send("Performance.enable").catch(() => {});
+    await session.send("Page.addScriptToEvaluateOnNewDocument", { source: this.pageAgentScript }).catch(() => {});
+    await session.eval(this.pageAgentScript).catch(() => {});
+
+    const convId = convIdFromUrl(target.url, this.config.urlMatch);
+    const actor: TabActor = {
+      target,
+      session,
+      convId,
+      boundConvId: convId,
+      ticking: false,
+      lastActivityAt: Date.now(),
+      lastApproved: 0,
+      lastChoices: 0,
+      lastBreaks: 0,
+      skeletonSinceMs: 0,
+      viewBlockedReason: null,
+      viewBlockedSinceMs: 0,
+      noticeKey: null,
+      noticeStableTicks: 0,
+      respChangedAt: new Map(),
+      respCache: new Map(),
+      netArmed: false,
+      netOpen: new Set(),
+      netLastAt: Date.now(),
+      diskFullAt: 0,
+      diskReason: null,
+      lastDiskCleanupAt: 0,
+      cleaningDisk: false,
+      memoryMb: null,
+      lastMemAt: 0,
+      lastShotAt: 0,
+      runtime: null,
+      unsubNet: [],
+    };
+
+    actor.unsubNet.push(
+      session.on("Network.requestWillBeSent", (p) => {
+        const req = p.request as { url?: string } | undefined;
+        if (req?.url && STREAM_URL_RE.test(req.url)) {
+          actor.netArmed = true;
+          actor.netOpen.add(String(p.requestId || ""));
+          actor.netLastAt = Date.now();
+        }
+      }),
+      session.on("Network.eventSourceMessageReceived", () => {
+        actor.netLastAt = Date.now();
+      }),
+      session.on("Network.loadingFinished", (p) => {
+        const id = String(p.requestId || "");
+        if (actor.netOpen.delete(id)) actor.netLastAt = Date.now();
+      }),
+      session.on("Network.loadingFailed", (p) => {
+        const id = String(p.requestId || "");
+        if (actor.netOpen.delete(id)) actor.netLastAt = Date.now();
+      }),
+    );
+
+    this.tabs.set(target.id, actor);
+    if (convId && !this.actorsByConv.has(convId)) {
+      this.actorsByConv.set(convId, target.id);
+    }
+    await this.syncAgentFlags(actor).catch(() => {});
+  }
+
+  private detachActor(targetId: string): void {
+    const actor = this.tabs.get(targetId);
+    if (!actor) return;
+    actor.unsubNet.forEach((fn) => fn());
+    actor.session.close();
+    this.tabs.delete(targetId);
+    if (actor.convId && this.actorsByConv.get(actor.convId) === targetId) {
+      this.actorsByConv.delete(actor.convId);
+    }
+  }
+
+  private effectiveFor(convId: string | null): Record<ModuleId, boolean> {
+    if (!convId) return resolveEffectiveModules(this.config, {});
+    const meta = this.store.getConversation(convId);
+    if (meta?.paused) {
+      const off = {} as Record<ModuleId, boolean>;
+      for (const k of Object.keys(this.config.modules) as ModuleId[]) off[k] = false;
+      return off;
+    }
+    return resolveEffectiveModules(this.config, meta?.overrides || {});
+  }
+
+  private async syncAgentFlags(actor: TabActor): Promise<void> {
+    const eff = this.effectiveFor(actor.convId);
+    await actor.session.eval(
+      `(() => { const a = window.__gwkAgent; if (!a) return false; a.autoAllow = ${JSON.stringify(eff["approval.autoAllow"])}; a.choiceCard = ${JSON.stringify(eff["approval.choiceCard"])}; a.breakDismiss = ${JSON.stringify(eff["health.breakDismiss"])}; a.continueText = ${JSON.stringify(this.config.continueText)}; if (a.autoAllow) a.clickAllow(); if (a.choiceCard) a.clickChoice(); if (a.breakDismiss) a.dismissBreakReminder(); return true; })()`,
+      5000,
+    );
+  }
+
+  private async runTabTick(actor: TabActor): Promise<void> {
+    if (actor.ticking) return;
+    actor.ticking = true;
+    const timeoutMs = Math.max(5000, this.config.thresholds.tickTimeoutMs);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        this.tickActor(actor),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            const err = new Error("tick-timeout") as Error & { code: string };
+            err.code = "CDP_TIMEOUT";
+            reject(err);
+          }, timeoutMs);
+        }),
+      ]);
+    } catch (e) {
+      const eff = this.effectiveFor(actor.convId);
+      if (isHungRendererError(e) && eff["health.hungRendererReload"]) {
+        await this.triggerReload(actor, "hung-renderer").catch(() => {});
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+      actor.ticking = false;
+    }
+  }
+
+  private async tickActor(actor: TabActor): Promise<void> {
+    const nowMs = Date.now();
+    const snap = await actor.session.eval<PageSnap | null>("window.__gwkAgent && window.__gwkAgent.snapshot ? window.__gwkAgent.snapshot(true) : null");
+    if (!snap) {
+      await actor.session.eval(this.pageAgentScript).catch(() => {});
+      return;
+    }
+
+    const convId = convIdFromUrl(snap.url, this.config.urlMatch);
+    const meta = convId ? (this.store.getConversation(convId) ?? this.store.upsertConversation({ id: convId, url: snap.url, now: nowMs })) : null;
+    const eff = this.effectiveFor(actor.boundConvId || convId);
+
+    // Tab drift recovery: only treat real http(s) navigations off the bound conversation as drift.
+    // Never redirect during transient about:blank / empty loading states, and preserve the tab origin.
+    let snapOrigin = "https://gemini.google.com";
+    let isHttpNav = false;
+    try {
+      const parsed = new URL(snap.url);
+      isHttpNav = parsed.protocol === "http:" || parsed.protocol === "https:";
+      if (isHttpNav) snapOrigin = parsed.origin;
+    } catch {}
+    if (actor.boundConvId && isHttpNav && convId !== actor.boundConvId) {
+      if (eff["health.tabDriftRecovery"] && !(meta?.paused)) {
+        const plan = planDriftRecovery(actor.drift, nowMs);
+        actor.drift = plan.nextState;
+        if (plan.action === "navigate") {
+          const targetUrl = buildConvUrl(actor.boundConvId, snapOrigin);
+          this.audit({ convId: actor.boundConvId, category: "health", action: "tab.drift_recover", outcome: "ok", summary: `标签漂移至 ${snap.url}，正在回跳（第 ${plan.nextState.attempts} 次）` });
+          await actor.session.send("Page.navigate", { url: targetUrl }).catch(() => {});
+        } else if (plan.action === "give_up") {
+          await this.escalate(actor.boundConvId, "TAB_DRIFT_GIVE_UP", `标签页漂离原会话超过上限：${snap.url}`);
+        }
+      }
+      return;
+    }
+
+    if (!convId) {
+      // Bare /app tab: still capture sidebar items for discovery.
+      const sb = await actor.session.eval<{ strategy: string; items: SidebarItem[] }>("window.__gwkAgent && window.__gwkAgent.sidebar ? window.__gwkAgent.sidebar() : { strategy: 'none', items: [] }").catch(() => null);
+      if (sb && sb.items?.length) {
+        this.lastSidebar = sb.items;
+        this.lastSidebarStrategy = sb.strategy;
+      }
+      return;
+    }
+
+    actor.drift = undefined;
+    actor.convId = convId;
+    if (!actor.boundConvId) actor.boundConvId = convId;
+    this.actorsByConv.set(convId, actor.target.id);
+    await this.syncAgentFlags(actor).catch(() => {});
+
+    // Record counters from page-agent.
+    if (snap.approved > actor.lastApproved) {
+      const diff = snap.approved - actor.lastApproved;
+      actor.lastApproved = snap.approved;
+      actor.lastActivityAt = nowMs;
+      this.audit({ convId, category: "approval", action: "allow.click", outcome: "ok", summary: `已自动批准 ${diff} 次操作（累计 ${snap.approved}）` });
+    }
+    if (snap.choices > actor.lastChoices) {
+      actor.lastChoices = snap.choices;
+      actor.lastActivityAt = nowMs;
+      this.audit({ convId, category: "approval", action: "choice.submit", outcome: "ok", summary: `已提交方案选择卡：${snap.lastChoice || ""}` });
+    }
+    if (snap.breaksDismissed > actor.lastBreaks) {
+      actor.lastBreaks = snap.breaksDismissed;
+      actor.lastActivityAt = nowMs;
+      this.audit({ convId, category: "health", action: "break.dismiss", outcome: "ok", summary: "已自动关闭「休息一下」提示" });
+    }
+
+    // Read lightweight JS heap memory every 30s.
+    if (nowMs - actor.lastMemAt >= 30_000) {
+      actor.lastMemAt = nowMs;
+      try {
+        const perf = await actor.session.send("Performance.getMetrics", {}, 4000);
+        const metrics = (perf.metrics || []) as { name: string; value: number }[];
+        const heap = metrics.find((m) => m.name === "JSHeapUsedSize");
+        if (heap) actor.memoryMb = Math.round(heap.value / (1024 * 1024));
+      } catch {}
+    }
+
+    // Track skeleton (missing composer without login prompt).
+    if (!snap.hasBox && !snap.loginLost && !snap.busy) {
+      if (!actor.skeletonSinceMs) actor.skeletonSinceMs = nowMs;
+    } else {
+      actor.skeletonSinceMs = 0;
+    }
+
+    if (snap.domSilentMs < 8000) actor.lastActivityAt = nowMs;
+
+    // Fetch identity check (allow turn-level inline alerts when continuation or classifier is enabled).
+    const allowTurnErr = eff["continue.errorPattern"] || eff["supervision.llmClassifier"];
+    const idCheck = await actor.session.eval<{ ok: boolean; reason: string; documentId: string }>(
+      `window.__gwkAgent.conversationIdentity(${JSON.stringify(snap.url)}, { allowTurnError: ${JSON.stringify(allowTurnErr)} })`,
+    ).catch(() => ({ ok: false, reason: "identity-error", documentId: "" }));
+
+    if (!idCheck.ok) {
+      if (actor.viewBlockedReason !== idCheck.reason) {
+        actor.viewBlockedReason = idCheck.reason;
+        actor.viewBlockedSinceMs = nowMs;
+      }
+    } else {
+      actor.viewBlockedReason = null;
+      actor.viewBlockedSinceMs = 0;
+    }
+
+    // Evaluate health self-healing reloads (NEVER gated behind supervision!).
+    const recentReloads = this.store.getReloadTimestamps(convId, nowMs - 3600_000);
+    const effectiveMode: ConversationMode = meta?.modeOverride ?? snap.mode;
+    const effectiveTaskMode = meta?.modeOverride === "task" ? true : meta?.modeOverride === "chat" ? false : snap.taskMode;
+    const reloadDecision = evaluateHealthReload({
+      enabled: eff,
+      thresholds: this.config.thresholds,
+      nowMs,
+      busy: snap.busy,
+      taskMode: effectiveTaskMode,
+      hasComposer: snap.hasBox,
+      loginLost: snap.loginLost,
+      domSilentMs: snap.domSilentMs,
+      silentMs: nowMs - actor.lastActivityAt,
+      netArmed: actor.netArmed,
+      openStreams: actor.netOpen.size,
+      netSilentMs: nowMs - actor.netLastAt,
+      skeletonSinceMs: actor.skeletonSinceMs,
+      viewBlockedReason: actor.viewBlockedReason,
+      viewBlockedSinceMs: actor.viewBlockedSinceMs,
+      recentReloadTs: recentReloads,
+    });
+    if (reloadDecision.shouldReload && reloadDecision.reason) {
+      await this.triggerReload(actor, reloadDecision.reason);
+      return;
+    }
+
+    // Login lost notification.
+    if (snap.loginLost) {
+      this.updateActorRuntime(actor, snap, meta!, eff, effectiveMode, effectiveTaskMode, "login_lost");
+      await this.escalate(convId, "LOGIN_LOST", "页面要求重新登录 Google 账号");
+      return;
+    }
+
+    // Fetch updated response texts only for responses that changed.
+    let lastPreview = "";
+    const lastIdx = snap.responses.length - 1;
+    if (idCheck.ok) {
+      for (const rs of snap.responses) {
+        const cached = actor.respCache.get(rs.key);
+        if (!cached || cached.textHash !== rs.textHash || cached.done !== rs.done) {
+          const fetched = await actor.session.eval<{ text: string; textHash: string; done: boolean } | null>(
+            `window.__gwkAgent.fetchResponse(${rs.idx})`,
+          ).catch(() => null);
+          if (fetched) {
+            actor.respCache.set(rs.key, fetched);
+            actor.respChangedAt.set(rs.key, nowMs);
+            actor.lastActivityAt = nowMs;
+          }
+        }
+      }
+      if (lastIdx >= 0) {
+        const lr = actor.respCache.get(snap.responses[lastIdx].key);
+        lastPreview = (lr?.text || "").replace(/\s+/g, " ").slice(0, 180);
+      }
+    }
+
+    // Track inline turn notice stability (2 ticks required before acting).
+    const nKey = snap.turnNotice?.key || null;
+    if (nKey && actor.noticeKey === nKey) actor.noticeStableTicks++;
+    else {
+      actor.noticeKey = nKey;
+      actor.noticeStableTicks = nKey ? 1 : 0;
+    }
+
+    // Reconcile any in-flight reconciling turns FIRST (never blind re-click!).
+    await this.reconcileActiveTurns(actor, convId, snap);
+
+    // Handle active turn actions when settled and not paused/busy/awaiting approval.
+    if (idCheck.ok && !meta?.paused && !snap.busy && snap.pending === 0) {
+      await this.processSettledTurn(actor, convId, snap, eff, meta?.goal?.condition ?? null);
+    }
+
+    // Execute queued disk cleanup after grace period & cooldown.
+    if (eff["sandbox.diskCleanup"] && actor.diskFullAt > 0 && !actor.cleaningDisk) {
+      const graceMs = this.config.thresholds.diskGraceMin * 60_000;
+      const cooldownMs = this.config.thresholds.diskCooldownMin * 60_000;
+      const lastAny = Math.max(actor.lastDiskCleanupAt, this.lastDiskGlobalAt);
+      if (nowMs - actor.diskFullAt >= graceMs && nowMs - lastAny >= cooldownMs) {
+        actor.cleaningDisk = true;
+        actor.diskFullAt = 0;
+        actor.lastDiskCleanupAt = nowMs;
+        this.lastDiskGlobalAt = nowMs;
+        this.triggerDiskCleanup(false, convId).finally(() => { actor.cleaningDisk = false; });
+      }
+    }
+
+    const recentStatus = this.store.listTurnsByState(convId, ["uncertain"]).length > 0
+      ? "uncertain"
+      : meta?.paused
+      ? "paused"
+      : actor.viewBlockedReason
+      ? "view_blocked"
+      : snap.pending > 0
+      ? "waiting_allow"
+      : snap.busy
+      ? "busy"
+      : "ok";
+
+    this.updateActorRuntime(actor, snap, meta!, eff, effectiveMode, effectiveTaskMode, recentStatus, lastPreview);
+  }
+
+  private async reconcileActiveTurns(actor: TabActor, convId: string, snap: PageSnap): Promise<void> {
+    const active = this.store.listTurnsByState(convId, ["reconciling"]);
+    for (const rec of active) {
+      const nowMs = Date.now();
+      if (nowMs - rec.updatedAt < this.config.thresholds.reconcileIntervalMs) continue;
+      if (!rec.journalJson) {
+        this.store.upsertTurn({ ...rec, state: "uncertain", lastError: "missing-journal", updatedAt: nowMs });
+        await this.escalate(convId, "SEND_UNCERTAIN", `发送回执缺失 journal，已停止自动重试（${rec.turnKey}）`);
+        continue;
+      }
+      const journal = JSON.parse(rec.journalJson) as ContinueJournal;
+      const res = await reconcileContinueDelivery(actor.session, snap.url, journal, this.config.continueText);
+      if (res.status === "sent") {
+        this.store.upsertTurn({ ...rec, state: "sent", lastError: null, updatedAt: nowMs });
+        this.audit({ convId, category: "continue", action: "continue.reconciled", outcome: "ok", summary: "只读对账确认「继续」已发出" });
+      } else if (res.status === "superseded") {
+        this.store.upsertTurn({ ...rec, state: "superseded", lastError: res.reason || null, updatedAt: nowMs });
+        this.audit({ convId, category: "continue", action: "continue.superseded", outcome: "info", summary: `对账发现回合已变化，作废本次续跑（${res.reason || ""}）` });
+      } else if (rec.reconcileChecks + 1 >= this.config.thresholds.reconcileMaxChecks) {
+        // Terminal uncertain state: stops automatic retry loops cleanly.
+        this.store.upsertTurn({
+          ...rec,
+          state: "uncertain",
+          reconcileChecks: rec.reconcileChecks + 1,
+          lastError: res.reason || "reconcile-limit-reached",
+          updatedAt: nowMs,
+        });
+        this.audit({ convId, category: "continue", action: "continue.uncertain", outcome: "uncertain", summary: `发送结果不确定，已停止自动重试（请人工确认）：${res.reason || ""}` });
+        await this.escalate(convId, "SEND_UNCERTAIN", `自动发送「继续」回执未确认，已停止重试（${res.reason || ""}）`);
+      } else {
+        this.store.upsertTurn({
+          ...rec,
+          reconcileChecks: rec.reconcileChecks + 1,
+          lastError: res.reason || null,
+          updatedAt: nowMs,
+        });
+      }
+    }
+  }
+
+  private async processSettledTurn(
+    actor: TabActor,
+    convId: string,
+    snap: PageSnap,
+    eff: Record<ModuleId, boolean>,
+    goalCondition: string | null,
+  ): Promise<void> {
+    const nowMs = Date.now();
+    const settleMs = Math.max(1000, this.config.thresholds.settleMs);
+
+    // 1) Inline turn error notice (e.g. "Gemini 目前无法回答。请稍后重试。").
+    if (snap.turnNotice && actor.noticeStableTicks >= 2) {
+      const turnKey = snap.turnNotice.key;
+      const existing = this.store.getTurn(convId, turnKey);
+      if (!existing) {
+        const matchedErr = eff["continue.errorPattern"] ? matchRetryableError(snap.turnNotice.text, this.config.errorPatterns) : null;
+        if (matchedErr) {
+          await this.executeContinue(actor, convId, snap, turnKey, "error_pattern", null, snap.turnNotice.key);
+          return;
+        }
+        if (eff["supervision.llmClassifier"]) {
+          this.enqueueClassify(actor, convId, snap, turnKey, snap.turnNotice.text, true, null, snap.turnNotice.key, goalCondition);
+          return;
+        }
+      }
+    }
+
+    // 2) Latest settled model-response.
+    if (!snap.responses.length) return;
+    const latest = snap.responses[snap.responses.length - 1];
+    const cached = actor.respCache.get(latest.key);
+    if (!cached) return;
+    const changedAt = actor.respChangedAt.get(latest.key) || nowMs;
+    const isSettled = latest.done || nowMs - changedAt >= settleMs;
+    if (!isSettled) return;
+
+    const textHash = sha1(cached.text);
+    const turnKey = latest.key;
+    const existing = this.store.getTurn(convId, turnKey);
+    if (existing) return;
+
+    // 2a) Deterministic sentinel protocol (ZERO LLM!).
+    const sentinels = parseSentinels(cached.text);
+    const helpReq = sentinels.find((s) => s.kind === "HELP");
+    if (helpReq) {
+      this.store.upsertTurn({
+        convId, turnKey, source: "sentinel", state: "help_escalated", textHash,
+        attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+        decisionLabel: "HELP", lastError: helpReq.reason || null, createdAt: nowMs, updatedAt: nowMs,
+      });
+      this.audit({ convId, category: "supervision", action: "sentinel.help", outcome: "info", summary: `Gemini 求助：${helpReq.reason || ""}` });
+      await this.escalate(convId, "GEMINI_HELP", helpReq.reason || "Gemini 发出了 HELP 标记");
+      return;
+    }
+
+    const diskReq = sentinels.find((s) => s.kind === "DISK_CLEANUP");
+    if (diskReq && eff["sandbox.diskCleanup"]) {
+      this.store.upsertTurn({
+        convId, turnKey, source: "disk_sentinel", state: "disk_cleanup_queued", textHash,
+        attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+        decisionLabel: "DISK_CLEANUP", lastError: null, createdAt: nowMs, updatedAt: nowMs,
+      });
+      actor.diskFullAt = nowMs - this.config.thresholds.diskGraceMin * 60_000; // Sentinel triggers promptly (cooldown still enforced).
+      actor.diskReason = "sentinel";
+      this.audit({ convId, category: "sandbox", action: "disk.sentinel", outcome: "ok", summary: "收到 <<<GW_REQ:DISK_CLEANUP>>>，已排队安全清盘" });
+      return;
+    }
+
+    const continueReq = sentinels.find((s) => s.kind === "CONTINUE");
+    if (continueReq && eff["continue.sentinel"]) {
+      await this.executeContinue(actor, convId, snap, turnKey, "sentinel", latest.key, null);
+      return;
+    }
+
+    // 2b) Fallback disk-full pattern detection.
+    if (eff["sandbox.diskCleanup"]) {
+      const diskMatch = matchDiskFull(cached.text, this.config.diskPatterns);
+      if (diskMatch && !actor.diskFullAt) {
+        actor.diskFullAt = nowMs;
+        actor.diskReason = diskMatch;
+        this.audit({ convId, category: "sandbox", action: "disk.pattern", outcome: "info", summary: `检测到疑似满盘（${diskMatch}），宽限期后自动清理` });
+      }
+    }
+
+    // 2c) Optional supervised LLM 4-class classification (only when no deterministic sentinel fired!).
+    if (eff["supervision.llmClassifier"]) {
+      this.enqueueClassify(actor, convId, snap, turnKey, cached.text, !latest.done, latest.key, null, goalCondition);
+    }
+  }
+
+  private async executeContinue(
+    actor: TabActor,
+    convId: string,
+    snap: PageSnap,
+    turnKey: string,
+    source: "sentinel" | "error_pattern" | "llm_classifier",
+    expectedResponseKey: string | null,
+    expectedNoticeKey: string | null,
+  ): Promise<void> {
+    const nowMs = Date.now();
+    const textHash = sha1(source === "error_pattern" ? (snap.turnNotice?.text || "") : (actor.respCache.get(expectedResponseKey || "")?.text || ""));
+    const rec: TurnRecord = {
+      convId,
+      turnKey,
+      source,
+      state: "sending",
+      textHash,
+      attempts: 1,
+      reconcileChecks: 0,
+      clickAttempted: false,
+      journalJson: null,
+      decisionLabel: "CONTINUE",
+      lastError: null,
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    };
+    this.store.upsertTurn(rec);
+
+    const res = await sendExactTextViaCdp({
+      session: actor.session,
+      focusLease: this.focusLease,
+      expectedUrl: snap.url,
+      turnKey,
+      text: this.config.continueText,
+      source,
+      expectedResponseKey,
+      expectedNoticeKey,
+      expectedUserHash: snap.lastUserTextHash,
+      persistJournal: (journal) => {
+        rec.clickAttempted = journal.clickAttempted;
+        rec.journalJson = JSON.stringify(journal);
+        rec.updatedAt = Date.now();
+        this.store.upsertTurn(rec);
+      },
+    });
+
+    if (res.status === "sent") {
+      this.store.upsertTurn({ ...rec, state: "sent", lastError: null, updatedAt: Date.now() });
+      this.audit({ convId, category: "continue", action: `continue.${source}`, outcome: "ok", summary: `已自动发送「${this.config.continueText}」（来源：${source}）` });
+    } else if (res.status === "superseded") {
+      this.store.upsertTurn({ ...rec, state: "superseded", lastError: res.reason || null, updatedAt: Date.now() });
+      this.audit({ convId, category: "continue", action: `continue.${source}`, outcome: "info", summary: `发送前状态已变化，跳过续跑（${res.reason || ""}）` });
+    } else if (res.status === "uncertain") {
+      this.store.upsertTurn({
+        ...rec,
+        state: "reconciling",
+        clickAttempted: true,
+        journalJson: res.journal ? JSON.stringify(res.journal) : rec.journalJson,
+        lastError: res.reason || "uncertain",
+        updatedAt: Date.now(),
+      });
+      this.audit({ convId, category: "continue", action: `continue.${source}`, outcome: "uncertain", summary: `发送回执待对账（绝不盲目重发）：${res.reason || ""}` });
+    } else {
+      // Blocked before click: record as failed/blocked if non-transient, else allow next manual/auto review.
+      this.store.upsertTurn({ ...rec, state: "failed", lastError: res.reason || "blocked", updatedAt: Date.now() });
+      this.audit({ convId, category: "continue", action: `continue.${source}`, outcome: "blocked", summary: `未能发送「${this.config.continueText}」：${res.reason || ""}` });
+    }
+  }
+
+  private enqueueClassify(
+    actor: TabActor,
+    convId: string,
+    snap: PageSnap,
+    turnKey: string,
+    message: string,
+    truncated: boolean,
+    expectedResponseKey: string | null,
+    expectedNoticeKey: string | null,
+    goalCondition: string | null,
+  ): void {
+    const nowMs = Date.now();
+    this.store.upsertTurn({
+      convId,
+      turnKey,
+      source: "llm_classifier",
+      state: "classifying",
+      textHash: sha1(message),
+      attempts: 1,
+      reconcileChecks: 0,
+      clickAttempted: false,
+      journalJson: null,
+      decisionLabel: null,
+      lastError: null,
+      createdAt: nowMs,
+      updatedAt: nowMs,
+    });
+
+    const run = async () => {
+      try {
+        const res = await classifyTurn({
+          message,
+          config: this.config.supervision,
+          truncated,
+          goalCondition,
+        });
+        const label = res.label;
+        this.audit({
+          convId,
+          category: "supervision",
+          action: `classify.${label.toLowerCase()}`,
+          outcome: "ok",
+          summary: `AI 监督判定：${label}${res.reason ? " — " + res.reason : ""}`,
+        });
+        if (label === "NEEDS_CONTINUE") {
+          await this.executeContinue(actor, convId, snap, turnKey, "llm_classifier", expectedResponseKey, expectedNoticeKey);
+        } else if (label === "DONE_REPORT") {
+          this.store.upsertTurn({
+            convId, turnKey, source: "llm_classifier", state: "done_report", textHash: sha1(message),
+            attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+            decisionLabel: label, lastError: null, createdAt: nowMs, updatedAt: Date.now(),
+          });
+          await this.handleGoalDoneIfAny(convId, res.reason || "模型已汇报最终结果");
+        } else if (label === "WAITING_ASYNC") {
+          this.store.upsertTurn({
+            convId, turnKey, source: "llm_classifier", state: "waiting_async", textHash: sha1(message),
+            attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+            decisionLabel: label, lastError: null, createdAt: nowMs, updatedAt: Date.now(),
+          });
+        } else {
+          this.store.upsertTurn({
+            convId, turnKey, source: "llm_classifier", state: "help_escalated", textHash: sha1(message),
+            attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+            decisionLabel: label, lastError: res.reason || null, createdAt: nowMs, updatedAt: Date.now(),
+          });
+          await this.escalate(convId, "AI_NEEDS_HELP", res.reason || "AI 监督判定需要人工或 Manager 介入");
+        }
+      } catch (e) {
+        const msg = String((e as Error)?.message || e);
+        this.store.upsertTurn({
+          convId, turnKey, source: "llm_classifier", state: "failed", textHash: sha1(message),
+          attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
+          decisionLabel: null, lastError: msg, createdAt: nowMs, updatedAt: Date.now(),
+        });
+        this.audit({ convId, category: "supervision", action: "classify.error", outcome: "error", summary: `AI 监督分类失败（绝不盲发继续）：${msg}` });
+        await this.escalate(convId, "CLASSIFIER_FAILED", msg);
+      } finally {
+        this.classifyActive--;
+        const next = this.classifyQueue.shift();
+        if (next) next();
+      }
+    };
+
+    if (this.classifyActive < this.config.supervision.concurrency) {
+      this.classifyActive++;
+      void run();
+    } else {
+      this.classifyQueue.push(() => {
+        this.classifyActive++;
+        void run();
+      });
+    }
+  }
+
+  private async handleGoalDoneIfAny(convId: string, reason: string): Promise<void> {
+    const meta = this.store.getConversation(convId);
+    if (!meta?.goal || meta.goal.doneAt) return;
+    const doneGoal = { ...meta.goal, doneAt: new Date().toISOString(), doneReason: reason };
+    this.store.upsertConversation({ id: convId, goal: doneGoal });
+    this.audit({ convId, category: "supervision", action: "goal.done", outcome: "ok", summary: `完成条件达成：${reason}` });
+    const eff = this.effectiveFor(convId);
+    if (eff["supervision.notify"] && doneGoal.wakeCommand) {
+      await runShellHook(doneGoal.wakeCommand, {
+        GWK_CONV_ID: convId,
+        GWK_GOAL: doneGoal.condition,
+        GWK_REASON: reason,
+      });
+    }
+  }
+
+  private async triggerReload(actor: TabActor, reason: string): Promise<void> {
+    const convId = actor.convId || actor.boundConvId;
+    if (convId) this.store.recordReload(convId, reason, Date.now());
+    actor.lastActivityAt = Date.now();
+    actor.netLastAt = Date.now();
+    actor.netOpen.clear();
+    actor.netArmed = false;
+    actor.skeletonSinceMs = 0;
+    actor.viewBlockedSinceMs = 0;
+    this.audit({ convId, category: "health", action: "tab.reload", outcome: "ok", summary: `已自动刷新标签页（原因：${reason}）` });
+    await actor.session.send("Page.reload").catch(() => {});
+  }
+
+  private async escalate(convId: string, code: string, summary: string): Promise<void> {
+    const eff = this.effectiveFor(convId);
+    const payload = { convId, code, summary, ts: new Date().toISOString() };
+    if (eff["supervision.notify"]) {
+      if (this.config.supervision.notifyWebhookUrl) {
+        await sendNotifyWebhook(this.config.supervision.notifyWebhookUrl, payload);
+      }
+      if (this.config.supervision.notifyCommand) {
+        await runShellHook(this.config.supervision.notifyCommand, {
+          GWK_EVENT_CODE: code,
+          GWK_CONV_ID: convId,
+          GWK_NOTIFY_TEXT: `[${convId}] ${summary}`,
+        });
+      }
+    }
+    if (eff["supervision.manager"] && this.config.supervision.managerCommand) {
+      await runShellHook(this.config.supervision.managerCommand, {
+        GWK_EVENT_CODE: code,
+        GWK_CONV_ID: convId,
+        GWK_SUMMARY: summary,
+      });
+    }
+  }
+
+  private async runDiscoveryAndReclaim(targets: CdpTarget[]): Promise<void> {
+    this.lastDiscoveryAt = Date.now();
+    const firstActor = [...this.tabs.values()][0];
+    const origin = firstActor ? (() => { try { return new URL(firstActor.target.url).origin; } catch { return "https://gemini.google.com"; } })() : "https://gemini.google.com";
+    if (firstActor) {
+      const sb = await firstActor.session.eval<{ strategy: string; items: SidebarItem[] }>(
+        "window.__gwkAgent && window.__gwkAgent.sidebar ? window.__gwkAgent.sidebar() : { strategy: 'none', items: [] }",
+        6000,
+      ).catch(() => null);
+      if (sb && sb.items?.length) {
+        this.lastSidebar = sb.items;
+        this.lastSidebarStrategy = sb.strategy;
+        for (const item of sb.items) {
+          this.store.upsertConversation({ id: item.id, title: item.title, pinned: item.pinned, url: buildConvUrl(item.id, origin) });
+        }
+      }
+    }
+
+    const tabInfos = new Map<string, TabRuntimeInfo>();
+    for (const actor of this.tabs.values()) {
+      if (!actor.convId) continue;
+      tabInfos.set(actor.target.id, {
+        targetId: actor.target.id,
+        convId: actor.convId,
+        busy: actor.runtime?.busy ?? false,
+        pendingAllows: actor.runtime?.pendingAllows ?? 0,
+        loading: !(actor.runtime?.hasComposer ?? false),
+        memoryMb: actor.memoryMb,
+        lastActivityAt: actor.lastActivityAt,
+      });
+    }
+    const pinWatchIds = new Set(this.store.listConversations().filter((c) => c.pinWatch).map((c) => c.id));
+    const plan = planDiscovery({
+      sidebarItems: this.lastSidebar,
+      targets,
+      tabInfos,
+      pinWatchIds,
+      autoOpenEnabled: this.config.modules["discovery.autoOpen"],
+      memoryReclaimEnabled: this.config.modules["discovery.memoryReclaim"],
+      dedupeEnabled: this.config.modules["health.dedupeTabs"],
+      state: this.discoveryState,
+      thresholds: this.config.thresholds,
+      nowMs: Date.now(),
+      convOf: (url) => convIdFromUrl(url, this.config.urlMatch),
+    });
+    this.discoveryState = plan.nextState;
+    this.store.setKv("discoveryState", this.discoveryState);
+
+    for (const item of plan.closeTargetIds) {
+      await closeTarget(this.config.cdpPort, item.targetId);
+      this.detachActor(item.targetId);
+      this.audit({ convId: item.convId, category: "discovery", action: `tab.close.${item.reason}`, outcome: "ok", summary: `已回收标签页（${item.reason}）` });
+    }
+    for (const item of plan.openItems) {
+      await createTarget(this.config.cdpPort, buildConvUrl(item.id, origin)).catch(() => null);
+      this.store.upsertConversation({ id: item.id, title: item.title, pinned: item.pinned, url: buildConvUrl(item.id, origin) });
+      this.audit({ convId: item.id, category: "discovery", action: `tab.open.${item.reason}`, outcome: "ok", summary: `已自动接管会话：${item.title || item.id}（${item.reason}）` });
+    }
+  }
+
+  private updateActorRuntime(
+    actor: TabActor,
+    snap: PageSnap,
+    meta: ReturnType<GwkStore["upsertConversation"]>,
+    eff: Record<ModuleId, boolean>,
+    mode: ConversationMode,
+    taskMode: boolean,
+    status: ConversationRuntime["status"],
+    lastPreview = "",
+  ): void {
+    const nowMs = Date.now();
+    const recentTurns = this.store.listTurnsByState(meta.id, ["sent", "done_report", "waiting_async", "help_escalated", "uncertain", "failed", "superseded", "reconciling"]);
+    const lastTurn = recentTurns.length ? recentTurns.reduce((a, b) => (a.updatedAt >= b.updatedAt ? a : b)) : null;
+    const reloadsLastHour = this.store.getReloadTimestamps(meta.id, nowMs - 3600_000).length;
+    actor.runtime = {
+      id: meta.id,
+      title: meta.title || meta.id,
+      url: snap.url,
+      tabId: actor.target.id,
+      open: true,
+      pinned: meta.pinned,
+      pinWatch: meta.pinWatch,
+      paused: meta.paused,
+      mode,
+      modeOverride: meta.modeOverride,
+      modeReason: meta.modeOverride ? "manual-override" : snap.modeReason,
+      status,
+      busy: snap.busy,
+      taskMode,
+      hasComposer: snap.hasBox,
+      loginLost: snap.loginLost,
+      pendingAllows: snap.pending,
+      approvedCount: snap.approved,
+      choiceCount: snap.choices,
+      breakDismissCount: snap.breaksDismissed,
+      responses: snap.responseCount,
+      lastResponseDone: snap.responses.length ? snap.responses[snap.responses.length - 1].done : null,
+      lastResponsePreview: lastPreview,
+      openStreams: actor.netOpen.size,
+      domSilentSec: Math.round(snap.domSilentMs / 1000),
+      silentSec: Math.round((nowMs - actor.lastActivityAt) / 1000),
+      reloads: this.store.getReloadTimestamps(meta.id, 0).length,
+      reloadsLastHour,
+      viewBlockedReason: actor.viewBlockedReason,
+      turnNotice: snap.turnNotice?.text || null,
+      lastContinueAt: lastTurn?.source !== "llm_classifier" || lastTurn?.decisionLabel === "CONTINUE" ? (lastTurn?.updatedAt ?? null) : null,
+      lastContinueOutcome: lastTurn?.state ?? null,
+      lastClassification: (lastTurn?.decisionLabel as ConversationRuntime["lastClassification"]) ?? null,
+      lastError: lastTurn?.lastError ?? null,
+      memoryMb: actor.memoryMb,
+      effectiveModules: eff,
+      overrides: meta.overrides,
+      goal: meta.goal,
+      updatedAt: nowMs,
+    };
+  }
+}
