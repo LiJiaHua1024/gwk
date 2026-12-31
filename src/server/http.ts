@@ -3,7 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MODULE_DEFINITIONS, ALL_MODULE_IDS } from "../shared/modules.js";
-import { CUSTOM_INSTRUCTIONS_EN, CUSTOM_INSTRUCTIONS_ZH, parseSentinels } from "../shared/sentinel.js";
+import { buildCustomInstructions, hasActiveHelpHandler, parseSentinels } from "../shared/sentinel.js";
 import { CLASSIFIER_PROMPT_TEMPLATE } from "../modules/supervision.js";
 import type { ConversationMode, DaemonSnapshot, ModuleId } from "../shared/types.js";
 import type { GwkEngine } from "../core/engine.js";
@@ -114,9 +114,17 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
       if (pathname === "/api/snapshot" && method === "GET") return sendJson(res, 200, engine.getSnapshot());
       if (pathname === "/api/modules" && method === "GET") return sendJson(res, 200, { modules: MODULE_DEFINITIONS });
       if (pathname === "/api/prompts" && method === "GET") {
+        const cfg = engine.config;
+        const flags = {
+          continueEnabled: cfg.modules["continue.sentinel"] === true,
+          diskCleanupEnabled: cfg.modules["sandbox.diskCleanup"] === true,
+          driveWriteEnabled: cfg.modules["sandbox.driveBusGrant"] === true,
+          helpEnabled: hasActiveHelpHandler(cfg),
+        };
         return sendJson(res, 200, {
-          customInstructionsZh: CUSTOM_INSTRUCTIONS_ZH,
-          customInstructionsEn: CUSTOM_INSTRUCTIONS_EN,
+          customInstructionsZh: buildCustomInstructions({ lang: "zh", ...flags }),
+          customInstructionsEn: buildCustomInstructions({ lang: "en", ...flags }),
+          included: flags,
           classifierPrompt: CLASSIFIER_PROMPT_TEMPLATE,
         });
       }

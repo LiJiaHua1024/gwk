@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseSentinels } from "../src/shared/sentinel.js";
+import { buildCustomInstructions, hasActiveHelpHandler, parseSentinels } from "../src/shared/sentinel.js";
 
 test("parseSentinels: recognizes standalone CONTINUE, DISK_CLEANUP, DRIVE_WRITE, and HELP", () => {
   const input = [
@@ -42,4 +42,29 @@ test("parseSentinels: ignores fenced code blocks, tilde fences, blockquotes, and
     "汇报完成，无需继续。",
   ].join("\n");
   assert.deepEqual(parseSentinels(input), []);
+});
+
+test("buildCustomInstructions: omits HELP and DRIVE_WRITE unless handlers are enabled and configured", () => {
+  const minimal = buildCustomInstructions({
+    lang: "zh",
+    continueEnabled: true,
+    diskCleanupEnabled: true,
+    driveWriteEnabled: false,
+    helpEnabled: hasActiveHelpHandler({ modules: { "supervision.manager": true }, supervision: { managerCommand: null } }),
+  });
+  assert.ok(minimal.includes("<<<GW_REQ:CONTINUE>>>"));
+  assert.ok(minimal.includes("<<<GW_REQ:DISK_CLEANUP>>>"));
+  assert.equal(minimal.includes("DRIVE_WRITE"), false);
+  assert.equal(minimal.includes("HELP"), false);
+
+  const withHelp = buildCustomInstructions({
+    lang: "en",
+    continueEnabled: true,
+    diskCleanupEnabled: false,
+    driveWriteEnabled: true,
+    helpEnabled: hasActiveHelpHandler({ modules: { "supervision.notify": true }, supervision: { notifyWebhookUrl: "https://example.com/hook" } }),
+  });
+  assert.ok(withHelp.includes("<<<GW_REQ:DRIVE_WRITE>>>"));
+  assert.ok(withHelp.includes("<<<GW_REQ:HELP:"));
+  assert.equal(withHelp.includes("DISK_CLEANUP"), false);
 });

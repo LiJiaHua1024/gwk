@@ -990,13 +990,24 @@ export class GwkEngine extends EventEmitter {
     const sentinels = parseSentinels(cached.text);
     const helpReq = sentinels.find((s) => s.kind === "HELP");
     if (helpReq) {
+      const hasHandler =
+        (eff["supervision.manager"] && !!this.config.supervision.managerCommand?.trim()) ||
+        (eff["supervision.notify"] && !!(this.config.supervision.notifyCommand?.trim() || this.config.supervision.notifyWebhookUrl?.trim()));
       this.store.upsertTurn({
         convId, turnKey, source: "sentinel", state: "help_escalated", textHash,
         attempts: 1, reconcileChecks: 0, clickAttempted: false, journalJson: null,
-        decisionLabel: "HELP", lastError: helpReq.reason || null, createdAt: nowMs, updatedAt: nowMs,
+        decisionLabel: "HELP", lastError: hasHandler ? (helpReq.reason || null) : "no-help-handler-configured", createdAt: nowMs, updatedAt: nowMs,
       });
-      this.audit({ convId, category: "supervision", action: "sentinel.help", outcome: "info", summary: `Gemini 求助：${helpReq.reason || ""}` });
-      await this.escalate(convId, "GEMINI_HELP", helpReq.reason || "Gemini 发出了 HELP 标记");
+      this.audit({
+        convId,
+        category: "supervision",
+        action: "sentinel.help",
+        outcome: hasHandler ? "info" : "blocked",
+        summary: hasHandler
+          ? `Gemini 求助：${helpReq.reason || ""}`
+          : `收到 HELP 但未启用且配置 Manager/Notify，无人自动接应：${helpReq.reason || ""}`,
+      });
+      if (hasHandler) await this.escalate(convId, "GEMINI_HELP", helpReq.reason || "Gemini 发出了 HELP 标记");
       return;
     }
 

@@ -6,6 +6,12 @@ import type { SentinelRequest } from "../../../shared/types";
 interface PromptBundle {
   customInstructionsZh: string;
   customInstructionsEn: string;
+  included?: {
+    continueEnabled: boolean;
+    diskCleanupEnabled: boolean;
+    driveWriteEnabled: boolean;
+    helpEnabled: boolean;
+  };
   classifierPrompt: string;
 }
 
@@ -41,6 +47,15 @@ export function ProtocolsView() {
 
   return (
     <>
+      {prompts?.included && (
+        <div className="card-tonal" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12 }}>
+          <span style={{ color: "var(--md-on-surface-variant)" }}>已按当前配置自动裁剪指令行（未就绪的能力不会写入 Prompt，防止模型空等）：</span>
+          <span className={`chip ${prompts.included.continueEnabled ? "chip-success" : ""}`}>CONTINUE {prompts.included.continueEnabled ? "已含" : "已省"}</span>
+          <span className={`chip ${prompts.included.diskCleanupEnabled ? "chip-success" : ""}`}>DISK_CLEANUP {prompts.included.diskCleanupEnabled ? "已含" : "已省"}</span>
+          <span className={`chip ${prompts.included.driveWriteEnabled ? "chip-success" : ""}`}>DRIVE_WRITE {prompts.included.driveWriteEnabled ? "已含" : "已省"}</span>
+          <span className={`chip ${prompts.included.helpEnabled ? "chip-success" : "chip-warning"}`}>HELP {prompts.included.helpEnabled ? "已含" : "已省（未配 Manager/Notify）"}</span>
+        </div>
+      )}
       <div className="split-2">
         <section className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
