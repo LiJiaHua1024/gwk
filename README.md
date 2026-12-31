@@ -4,11 +4,28 @@ Gemini Work 的本地守护与辅助工具。通过 Chrome DevTools Protocol 接
 
 ## 界面预览
 
-![gwk 会话总览（浅色）](docs/assets/overview-light.png)
-
-![gwk 会话总览（深色）](docs/assets/overview-dark.png)
-
-![gwk 模块配置](docs/assets/modules-light.png)
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/assets/overview-light.png"><img src="docs/assets/overview-light.png" alt="gwk 会话总览（浅色）" /></a>
+      <br /><sub>会话总览（浅色）</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/assets/overview-dark.png"><img src="docs/assets/overview-dark.png" alt="gwk 会话总览（深色）" /></a>
+      <br /><sub>会话总览（深色）</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/assets/conversation-light.png"><img src="docs/assets/conversation-light.png" alt="gwk 会话详情" /></a>
+      <br /><sub>会话详情</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/assets/modules-light.png"><img src="docs/assets/modules-light.png" alt="gwk 模块配置" /></a>
+      <br /><sub>模块配置</sub>
+    </td>
+  </tr>
+</table>
 
 ## 背景
 
