@@ -25,7 +25,7 @@ export const DEFAULT_THRESHOLDS: GwkThresholds = {
   settleMs: 6000,
   discoveryIntervalSec: 20,
   topWindow: 15,
-  maxOpenTabs: 5,
+  maxOpenTabs: 15,
   closeIdleMin: 30,
   loadingGraceMin: 3,
   reopenCooldownMin: 3,
