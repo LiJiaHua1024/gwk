@@ -1710,12 +1710,13 @@ export class GwkEngine extends EventEmitter {
 
   private async runDiscoveryAndReclaim(targets: CdpTarget[]): Promise<void> {
     this.lastDiscoveryAt = Date.now();
-    const firstActor = [...this.tabs.values()][0];
-    const origin = firstActor ? (() => { try { return new URL(firstActor.target.url).origin; } catch { return "https://gemini.google.com"; } })() : "https://gemini.google.com";
-    if (firstActor) {
-      const sb = await firstActor.session.eval<{ strategy: string; items: SidebarItem[] }>(
+    const anyTab = [...this.tabs.values()][0];
+    const origin = anyTab ? (() => { try { return new URL(anyTab.target.url).origin; } catch { return "https://gemini.google.com"; } })() : "https://gemini.google.com";
+    // Scan attached tabs until one returns a hydrated sidebar (avoids blind reliance on an empty/loading tab[0]).
+    for (const actor of this.tabs.values()) {
+      const sb = await actor.session.eval<{ strategy: string; items: SidebarItem[] }>(
         "window.__gwkAgent && window.__gwkAgent.sidebar ? window.__gwkAgent.sidebar() : { strategy: 'none', items: [] }",
-        6000,
+        4000,
       ).catch(() => null);
       if (sb && sb.items?.length) {
         this.lastSidebar = sb.items;
@@ -1723,6 +1724,7 @@ export class GwkEngine extends EventEmitter {
         for (const item of sb.items) {
           this.store.upsertConversation({ id: item.id, title: item.title, pinned: item.pinned, url: buildConvUrl(item.id, origin) });
         }
+        break;
       }
     }
 

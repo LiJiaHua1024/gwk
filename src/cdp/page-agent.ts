@@ -457,6 +457,7 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
   // - Conversation row container is [data-test-id="conversation"] containing a[href="/app/<id>"].
   // - Pinned indicator: mat-icon[data-mat-icon-name="push_pin"] or aria-label containing "固定的对话"/"Pinned".
   // - Live running indicator: mat-icon[data-mat-icon-name="progress_activity"].
+  // - Needs-action indicator (waiting for approval / input): mat-icon[data-mat-icon-name="flag"].
   st.sidebar = () => {
     const seen = new Set();
     const items = [];
@@ -474,6 +475,10 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
       const row = rowOf(el);
       return !!row.querySelector('mat-icon[data-mat-icon-name="progress_activity"], mat-icon[fonticon="progress_activity"]');
     };
+    const needsActionItem = (el) => {
+      const row = rowOf(el);
+      return !!row.querySelector('mat-icon[data-mat-icon-name="flag"], mat-icon[fonticon="flag"]');
+    };
 
     const legacy = Array.from(document.querySelectorAll("gem-nav-list-item[data-conversation-id]"));
     if (legacy.length) {
@@ -489,6 +494,7 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
           href: a ? (a.getAttribute("href") || "/app/" + id) : "/app/" + id,
           pinned: isPinnedItem(el),
           running: isRunningItem(el),
+          needsAction: needsActionItem(el),
         });
       }
     } else {
@@ -508,6 +514,7 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
             href: "/app/" + id,
             pinned: isPinnedItem(el),
             running: isRunningItem(el),
+            needsAction: needsActionItem(el),
           });
         }
       }

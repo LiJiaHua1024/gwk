@@ -211,6 +211,7 @@ export interface SidebarItem {
   href: string;
   pinned: boolean;
   running?: boolean;
+  needsAction?: boolean;
 }
 
 export interface DiagnosticsSnapshot {

@@ -161,3 +161,49 @@ test("planDiscovery: keeps manually closed chats closed while idle, reopens auto
   assert.equal(Boolean(plan.nextState.manualClosedAt?.["m-idle"]), true);
   assert.equal(plan.nextState.seenIds.includes("b-idle"), true);
 });
+
+test("planDiscovery: prioritizes flagged chats and urgently evicts idle tabs to free slots", () => {
+  const sidebar: SidebarItem[] = [
+    { id: "old-idle", title: "Old Idle", href: "/app/old-idle", pinned: false, running: false, needsAction: false },
+    { id: "flag-1", title: "Flagged", href: "/app/flag-1", pinned: false, running: false, needsAction: true },
+    { id: "run-1", title: "Running", href: "/app/run-1", pinned: false, running: true, needsAction: false },
+  ];
+  const infos = new Map<string, TabRuntimeInfo>([
+    ["t-old", { targetId: "t-old", convId: "old-idle", busy: false, pendingAllows: 0, loading: false, memoryMb: 80, lastActivityAt: 1000 }],
+  ]);
+  const state = emptyDiscoveryState();
+  state.manualClosedAt = { "flag-1": 500 };
+
+  const plan = planDiscovery({
+    sidebarItems: sidebar,
+    targets: [{ id: "t-old", url: "https://gemini.google.com/app/old-idle" }],
+    tabInfos: infos,
+    pinWatchIds: new Set(),
+    autoOpenEnabled: true,
+    memoryReclaimEnabled: true,
+    dedupeEnabled: true,
+    state,
+    thresholds: { ...DEFAULT_THRESHOLDS, maxOpenTabs: 1, closeIdleMin: 30, pinnedProbeIntervalSec: 0 },
+    nowMs: 2000,
+    convOf,
+  });
+
+  assert.deepEqual(plan.closeTargetIds, [{ targetId: "t-old", convId: "old-idle", reason: "urgent_evict" }]);
+  assert.equal(plan.nextState.manualClosedAt?.["flag-1"], undefined);
+
+  // Next cycle once t-old closes, flag-1 opens immediately with reason "flagged".
+  const plan2 = planDiscovery({
+    sidebarItems: sidebar,
+    targets: [],
+    tabInfos: new Map(),
+    pinWatchIds: new Set(),
+    autoOpenEnabled: true,
+    memoryReclaimEnabled: true,
+    dedupeEnabled: true,
+    state: plan.nextState,
+    thresholds: { ...DEFAULT_THRESHOLDS, maxOpenTabs: 1, closeIdleMin: 30, pinnedProbeIntervalSec: 0 },
+    nowMs: 4000,
+    convOf,
+  });
+  assert.deepEqual(plan2.openItems.map((i) => ({ id: i.id, reason: i.reason })), [{ id: "flag-1", reason: "flagged" }]);
+});

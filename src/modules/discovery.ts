@@ -33,8 +33,8 @@ export interface TabRuntimeInfo {
 }
 
 export interface DiscoveryPlan {
-  openItems: { id: string; title: string; href: string; pinned: boolean; reason: "new" | "reopen" | "pin_watch" | "pinned_running" | "pinned_probe" }[];
-  closeTargetIds: { targetId: string; convId: string; reason: "duplicate" | "idle_reclaim" | "memory_reclaim" }[];
+  openItems: { id: string; title: string; href: string; pinned: boolean; reason: "new" | "reopen" | "pin_watch" | "flagged" | "pinned_running" | "running" | "pinned_probe" }[];
+  closeTargetIds: { targetId: string; convId: string; reason: "duplicate" | "idle_reclaim" | "memory_reclaim" | "urgent_evict" }[];
   nextState: DiscoveryState;
 }
 
@@ -87,9 +87,9 @@ export function planDiscovery({
   const seen = new Set(nextState.seenIds);
   const manualClosed = nextState.manualClosedAt!;
 
-  // Clear manual-close suppression automatically once a conversation becomes actively running again.
+  // Clear manual-close suppression automatically once a conversation becomes actively running or flagged (needs action).
   for (const item of sidebarItems) {
-    if (item.running && manualClosed[item.id]) {
+    if ((item.running || item.needsAction) && manualClosed[item.id]) {
       delete manualClosed[item.id];
     }
   }
@@ -149,15 +149,21 @@ export function planDiscovery({
 
     const slotsLeft = () => (memoryReclaimEnabled ? Math.max(0, maxOpenTabs - openDistinctCount - openItems.length) : thresholds.maxOpensPerCycle);
 
+    // Highest priority: conversations with Gemini sidebar flag (waiting for user approval/input).
+    for (const item of sidebarItems) {
+      if (slotsLeft() <= 0) break;
+      if (item.needsAction) trySchedule(item, "flagged");
+    }
+
     for (const item of sidebarItems) {
       if (slotsLeft() <= 0) break;
       if (pinWatchIds.has(item.id)) trySchedule(item, "pin_watch");
     }
 
-    // Live Gemini sidebar shows progress_activity on currently running conversations, including pinned ones!
+    // Live Gemini sidebar shows progress_activity on currently running conversations (pinned or recent).
     for (const item of sidebarItems) {
       if (slotsLeft() <= 0) break;
-      if (item.pinned && item.running) trySchedule(item, "pinned_running");
+      if (item.running) trySchedule(item, item.pinned ? "pinned_running" : "running");
     }
 
     // Reopen auto-closed recent conversations after cooldown when slots are available, even if !item.running
@@ -211,7 +217,13 @@ export function planDiscovery({
   }
 
   // 3) Reclaim excess / high-memory idle tabs safely.
+  // If urgent flagged/running conversations still cannot open because slots are full, evict oldest non-busy,
+  // non-pending, non-flagged, non-running, non-pinWatch open tabs so stalled tasks never starve waiting for Allow.
   if (memoryReclaimEnabled) {
+    const flaggedOrRunning = new Set(sidebarItems.filter((i) => i.needsAction || i.running).map((i) => i.id));
+    const urgentPending = autoOpenEnabled
+      ? sidebarItems.filter((i) => (i.needsAction || i.running) && !byConv.has(i.id) && !scheduled.has(i.id)).length
+      : 0;
     const recencyOrder: string[] = [];
     const recSeen = new Set<string>();
     for (const item of sidebarItems) {
@@ -227,7 +239,31 @@ export function planDiscovery({
     });
     for (const id of rest) recencyOrder.push(id);
 
-    const protectedSet = new Set<string>([...pinWatchIds, ...recencyOrder.slice(0, maxOpenTabs)]);
+    let urgentNeeded = urgentPending > 0
+      ? Math.max(0, Math.min(urgentPending, thresholds.maxOpensPerCycle) - Math.max(0, maxOpenTabs - openDistinctCount - openItems.length))
+      : 0;
+
+    if (urgentNeeded > 0) {
+      const evictable = recencyOrder
+        .filter((convId) => !pinWatchIds.has(convId) && !flaggedOrRunning.has(convId))
+        .reverse();
+      for (const convId of evictable) {
+        if (urgentNeeded <= 0) break;
+        const list = byConv.get(convId) || [];
+        for (const t of list) {
+          if (closedSet.has(t.id)) continue;
+          const info = tabInfos.get(t.id);
+          if (!info || info.busy || info.pendingAllows > 0) continue;
+          closeTargetIds.push({ targetId: t.id, convId, reason: "urgent_evict" });
+          closedSet.add(t.id);
+          nextState.autoClosedAt[convId] = nowMs;
+          urgentNeeded--;
+          break;
+        }
+      }
+    }
+
+    const protectedSet = new Set<string>([...pinWatchIds, ...flaggedOrRunning, ...recencyOrder.slice(0, maxOpenTabs)]);
     const overBudget = byConv.size + openItems.length > maxOpenTabs;
     const reclaimable = recencyOrder
       .filter((convId) => !protectedSet.has(convId))
