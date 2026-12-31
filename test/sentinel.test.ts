@@ -26,10 +26,8 @@ test("parseSentinels: recognizes standalone CONTINUE, DISK_CLEANUP, DRIVE_WRITE,
   );
 });
 
-test("parseSentinels: ignores fenced code blocks, tilde fences, blockquotes, and inline mentions", () => {
+test("parseSentinels: CONTINUE matches broadly outside fences/blockquotes while side-effect markers stay line-anchored", () => {
   const input = [
-    "文档里写着 `<<<GW_REQ:CONTINUE>>>` 不要触发。",
-    "普通正文夹带 <<<GW_REQ:CONTINUE>>> 也不要触发。",
     "```markdown",
     "<<<GW_REQ:CONTINUE>>>",
     "<<<GW_REQ:DISK_CLEANUP>>>",
@@ -39,9 +37,17 @@ test("parseSentinels: ignores fenced code blocks, tilde fences, blockquotes, and
     "~~~",
     "> <<<GW_REQ:CONTINUE>>>",
     "  > <<<GW_REQ:DISK_CLEANUP>>>",
-    "汇报完成，无需继续。",
+    "文档里讨论 `<<<GW_REQ:DISK_CLEANUP>>>` 不触发清盘。",
+    "普通句子夹带 <<<GW_REQ:DRIVE_WRITE>>> 不触发授权。",
+    "已达上限，请发送继续：`<<<GW_REQ:CONTINUE>>>`。",
+    "- <<<GW_REQ:DISK_CLEANUP>>>。",
+    "汇报完成，无需动作。",
   ].join("\n");
-  assert.deepEqual(parseSentinels(input), []);
+  const out = parseSentinels(input);
+  assert.deepEqual(
+    out.map((r) => r.kind),
+    ["CONTINUE", "DISK_CLEANUP"],
+  );
 });
 
 test("buildCustomInstructions: omits HELP and DRIVE_WRITE unless handlers are enabled and configured", () => {

@@ -7,7 +7,7 @@
 ## 默认精简版（中文，仅含无监督基础能力）
 
 ```text
-我本地有 gwk 守护程序监听此对话。需要它替我动作时，在回复末尾另起一行只输出对应标记（不要放进代码块、引用块或列表符号后）：
+我本地有 gwk 守护程序监听此对话：代码块和引用块外只要出现下列标记就会立刻触发对应动作，只在确实需要时于回复末尾输出，正常讨论时不要写出：
 <<<GW_REQ:CONTINUE>>> — 撞到步数/轮次上限或中途暂停，需要回复“继续”才能接着执行。
 <<<GW_REQ:DISK_CLEANUP>>> — 云端沙箱磁盘已满且命令无法自清，需要从设置页重置远程代码执行数据。
 正常汇报最终结果、或正在等待异步子智能体完成时，不要输出以上标记。
@@ -22,7 +22,7 @@
 ## Default Minimal (English, Unsupervised Basics Only)
 
 ```text
-A local gwk watcher monitors this chat. When you need it to act, put the matching marker alone on its own line at the end of your reply (outside code blocks, blockquotes, and list bullets):
+A local gwk watcher monitors this chat: any marker below appearing outside code blocks or blockquotes triggers its action immediately, so emit it at the end of your reply only when actually needed:
 <<<GW_REQ:CONTINUE>>> — you hit a step/turn limit or paused mid-task and need a "continue" reply to proceed.
 <<<GW_REQ:DISK_CLEANUP>>> — the remote sandbox disk is full and commands cannot clear it, so remote code execution data must be reset.
 Do not emit these markers on final reports or while waiting for background subagents.
