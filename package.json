@@ -1,6 +1,6 @@
 {
   "name": "gwk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Modular Gemini Work watcher and companion with pluggable self-healing, auto-allow, sentinel auto-continue, optional LLM supervision, Material 3 Web UI, and TUI.",
   "type": "module",
   "license": "MIT OR Apache-2.0",
