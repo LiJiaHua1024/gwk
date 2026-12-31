@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   FileCode2,
+  Globe,
   LayoutDashboard,
   Moon,
   RefreshCw,
@@ -19,9 +20,10 @@ import { ConversationView } from "./views/ConversationView";
 import { ModulesView } from "./views/ModulesView";
 import { ProtocolsView } from "./views/ProtocolsView";
 import { AuditView } from "./views/AuditView";
+import { BrowserView } from "./views/BrowserView";
 import { DiagnosticsView } from "./views/DiagnosticsView";
 
-type Page = "overview" | "conversation" | "modules" | "protocols" | "audit" | "diagnostics";
+type Page = "overview" | "conversation" | "modules" | "protocols" | "audit" | "browser" | "diagnostics";
 
 const PAGE_META: Record<Page, string> = {
   overview: "会话总览",
@@ -29,6 +31,7 @@ const PAGE_META: Record<Page, string> = {
   modules: "模块配置",
   protocols: "协议指令",
   audit: "审计日志",
+  browser: "浏览器",
   diagnostics: "诊断",
 };
 
@@ -38,7 +41,7 @@ function parseHash(): { page: Page; convId: string | null } {
     const id = decodeURIComponent(h.slice(5)).trim();
     if (id) return { page: "conversation", convId: id };
   }
-  if (h === "modules" || h === "protocols" || h === "audit" || h === "diagnostics") {
+  if (h === "modules" || h === "protocols" || h === "audit" || h === "browser" || h === "diagnostics") {
     return { page: h, convId: null };
   }
   return { page: "overview", convId: null };
@@ -90,6 +93,7 @@ export function App() {
     { id: "modules", label: "模块配置", icon: <SlidersHorizontal size={18} /> },
     { id: "protocols", label: "协议指令", icon: <FileCode2 size={18} /> },
     { id: "audit", label: "审计日志", icon: <ScrollText size={18} /> },
+    { id: "browser", label: "浏览器", icon: <Globe size={18} /> },
     { id: "diagnostics", label: "DOM 诊断", icon: <Stethoscope size={18} /> },
   ];
 
@@ -236,6 +240,10 @@ export function App() {
           )}
 
           {page === "audit" && snapshot && <AuditView initialItems={snapshot.recentAudit} notify={notify} />}
+
+          {page === "browser" && snapshot && (
+            <BrowserView snapshot={snapshot} patchSnapshot={patchSnapshot} notify={notify} />
+          )}
 
           {page === "diagnostics" && snapshot && <DiagnosticsView snapshot={snapshot} notify={notify} />}
         </main>

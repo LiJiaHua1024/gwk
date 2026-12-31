@@ -236,6 +236,39 @@ export interface DiagnosticsSnapshot {
   capturedAt: number;
 }
 
+export interface CookieSummaryItem {
+  name: string;
+  domain: string | null;
+  present: boolean;
+  session: boolean;
+  httpOnly: boolean;
+  secure: boolean;
+  expiresAt: number | null;
+  expired: boolean;
+}
+
+export interface BrowserStatus {
+  cdpReachable: boolean;
+  cdpPort: number;
+  browserVersion: string | null;
+  protocolVersion: string | null;
+  chromeBinary: string | null;
+  profileDir: string | null;
+  profileManagedExternally: boolean;
+  autoLaunch: boolean;
+  headless: boolean;
+  urlMatch: string;
+  openPages: number;
+  attachedTabs: number;
+  loginLostTabs: number;
+  loginState: "logged_in" | "login_lost" | "unknown" | "offline";
+  googleCookieCount: number;
+  earliestExpiryAt: number | null;
+  keyCookies: CookieSummaryItem[];
+  checkedAt: number;
+  error: string | null;
+}
+
 export interface DaemonSnapshot {
   version: string;
   startedAt: number;

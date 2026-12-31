@@ -3,9 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { CdpSession, closeTarget, createTarget, fetchCdpVersion, isHungRendererError, listTargets, sleep, type CdpTarget } from "../cdp/client.js";
-import { ensureBrowser } from "../cdp/chrome.js";
+import { defaultProfileDir, ensureBrowser, findChromeBinary } from "../cdp/chrome.js";
 import { FocusLease } from "../cdp/focus-lease.js";
 import { buildPageAgentScript } from "../cdp/page-agent.js";
+import { deriveLoginState, summarizeGoogleAuthCookies, type RawCookieLike } from "./browser-status.js";
 import { buildConvUrl, convIdFromUrl, defaultConfigPath, defaultDataDir, isValidConvId, loadConfig, mergeConfig, saveConfigAtomic } from "./config.js";
 import { matchDiskFull, matchDriveWriteBlocked, matchRetryableError } from "./error-patterns.js";
 import { checkForUpdates as runUpdateCheck, hydrateUpdateStatus, readPackageVersion, shouldAutoCheckUpdate } from "./update.js";
@@ -19,6 +20,7 @@ import { cleanupRemoteData, type DiskCleanupResult } from "../modules/sandbox.js
 import { classifyTurn, runShellHook, sendNotifyWebhook } from "../modules/supervision.js";
 import type {
   AuditEntry,
+  BrowserStatus,
   ConversationMode,
   ConversationRuntime,
   DaemonSnapshot,
@@ -234,6 +236,102 @@ export class GwkEngine extends EventEmitter {
 
   getUpdateStatus(): UpdateStatus {
     return this.updateStatus;
+  }
+
+  async getBrowserStatus(): Promise<BrowserStatus> {
+    const nowMs = Date.now();
+    const chromeBinary = findChromeBinary();
+    const profileManagedExternally = !this.config.autoLaunch;
+    const profileDir = profileManagedExternally ? null : defaultProfileDir();
+    const attachedTabs = this.tabs.size;
+    const loginLostTabs = [...this.tabs.values()].filter((a) => a.runtime?.loginLost).length;
+
+    const ver = await fetchCdpVersion(this.config.cdpPort, 2500);
+    if (!ver) {
+      return {
+        cdpReachable: false,
+        cdpPort: this.config.cdpPort,
+        browserVersion: null,
+        protocolVersion: null,
+        chromeBinary,
+        profileDir,
+        profileManagedExternally,
+        autoLaunch: this.config.autoLaunch,
+        headless: this.config.headless,
+        urlMatch: this.config.urlMatch,
+        openPages: 0,
+        attachedTabs,
+        loginLostTabs,
+        loginState: "offline",
+        googleCookieCount: 0,
+        earliestExpiryAt: null,
+        keyCookies: summarizeGoogleAuthCookies([], nowMs).keyCookies,
+        checkedAt: nowMs,
+        error: null,
+      };
+    }
+
+    let openPages = 0;
+    let error: string | null = null;
+    let summary = summarizeGoogleAuthCookies([], nowMs);
+    try {
+      const targets = await listTargets(this.config.cdpPort, 3000);
+      openPages = targets.length;
+    } catch (e) {
+      error = String((e as Error)?.message || e);
+    }
+
+    if (ver.webSocketDebuggerUrl) {
+      let browserSession: CdpSession | null = null;
+      try {
+        browserSession = await CdpSession.connect(ver.webSocketDebuggerUrl, { connectTimeoutMs: 4000, defaultTimeoutMs: 5000 });
+        const cookieRes = await browserSession.send("Storage.getCookies", {}, 5000);
+        const raw = Array.isArray(cookieRes.cookies) ? (cookieRes.cookies as RawCookieLike[]) : [];
+        summary = summarizeGoogleAuthCookies(raw, nowMs);
+      } catch (e) {
+        error = error || String((e as Error)?.message || e);
+      } finally {
+        browserSession?.close();
+      }
+    }
+
+    return {
+      cdpReachable: true,
+      cdpPort: this.config.cdpPort,
+      browserVersion: ver.Browser || null,
+      protocolVersion: ver["Protocol-Version"] || null,
+      chromeBinary,
+      profileDir,
+      profileManagedExternally,
+      autoLaunch: this.config.autoLaunch,
+      headless: this.config.headless,
+      urlMatch: this.config.urlMatch,
+      openPages,
+      attachedTabs,
+      loginLostTabs,
+      loginState: deriveLoginState({ cdpReachable: true, loginLostTabs, keyCookies: summary.keyCookies }),
+      googleCookieCount: summary.googleCookieCount,
+      earliestExpiryAt: summary.earliestExpiryAt,
+      keyCookies: summary.keyCookies,
+      checkedAt: nowMs,
+      error,
+    };
+  }
+
+  async launchBrowser(): Promise<{ launched: boolean; pid?: number }> {
+    const res = await ensureBrowser({ port: this.config.cdpPort, headless: this.config.headless });
+    if (res.launched) {
+      this.audit({ convId: null, category: "manual", action: "browser.launch", outcome: "ok", summary: `已启动浏览器（CDP ${this.config.cdpPort}）` });
+    }
+    return res;
+  }
+
+  async openLoginTab(): Promise<{ ok: boolean; url: string }> {
+    const raw = this.config.urlMatch.trim();
+    const url = /^https?:\/\//i.test(raw) ? raw : `https://${raw || "gemini.google.com/app"}`;
+    await createTarget(this.config.cdpPort, url);
+    this.audit({ convId: null, category: "manual", action: "browser.open_login", outcome: "ok", summary: `已打开登录页` });
+    return { ok: true, url };
   }
 
   private scheduleUpdateCheck(initialMinDelayMs = 60_000): void {

@@ -21,11 +21,11 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function fetchCdpVersion(port: number, timeoutMs = 4000): Promise<{ Browser?: string; webSocketDebuggerUrl?: string } | null> {
+export async function fetchCdpVersion(port: number, timeoutMs = 4000): Promise<{ Browser?: string; "Protocol-Version"?: string; webSocketDebuggerUrl?: string } | null> {
   try {
     const resp = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!resp.ok) return null;
-    return (await resp.json()) as { Browser?: string; webSocketDebuggerUrl?: string };
+    return (await resp.json()) as { Browser?: string; "Protocol-Version"?: string; webSocketDebuggerUrl?: string };
   } catch {
     return null;
   }

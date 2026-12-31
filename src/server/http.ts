@@ -127,6 +127,17 @@ export function createApiServer(engine: GwkEngine, { webDistDir = defaultWebDist
         pushSnapshotNow();
         return sendJson(res, 200, result);
       }
+      if (pathname === "/api/browser" && method === "GET") return sendJson(res, 200, await engine.getBrowserStatus());
+      if (pathname === "/api/browser/launch" && method === "POST") {
+        const result = await engine.launchBrowser();
+        pushSnapshotNow();
+        return sendJson(res, 200, result);
+      }
+      if (pathname === "/api/browser/open-login" && method === "POST") {
+        const result = await engine.openLoginTab();
+        pushSnapshotNow();
+        return sendJson(res, 200, result);
+      }
       if (pathname === "/api/modules" && method === "GET") return sendJson(res, 200, { modules: MODULE_DEFINITIONS });
       if (pathname === "/api/prompts" && method === "GET") {
         const cfg = engine.config;
