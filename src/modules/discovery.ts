@@ -53,6 +53,7 @@ export function planDiscovery({
   targets,
   tabInfos,
   pinWatchIds,
+  pausedIds = new Set(),
   autoOpenEnabled,
   memoryReclaimEnabled,
   dedupeEnabled,
@@ -66,6 +67,7 @@ export function planDiscovery({
   targets: { id: string; url: string }[];
   tabInfos: Map<string, TabRuntimeInfo>;
   pinWatchIds: Set<string>;
+  pausedIds?: Set<string>;
   autoOpenEnabled: boolean;
   memoryReclaimEnabled: boolean;
   dedupeEnabled: boolean;
@@ -129,6 +131,7 @@ export function planDiscovery({
   const openDistinctCount = byConv.size;
 
   const trySchedule = (item: SidebarItem, reason: DiscoveryPlan["openItems"][number]["reason"]) => {
+    if (pausedIds.has(item.id)) return false;
     if (byConv.has(item.id) || scheduled.has(item.id)) return false;
     if (openItems.length >= thresholds.maxOpensPerCycle) return false;
     scheduled.add(item.id);
@@ -222,7 +225,7 @@ export function planDiscovery({
   if (memoryReclaimEnabled) {
     const flaggedOrRunning = new Set(sidebarItems.filter((i) => i.needsAction || i.running).map((i) => i.id));
     const urgentPending = autoOpenEnabled
-      ? sidebarItems.filter((i) => (i.needsAction || i.running) && !byConv.has(i.id) && !scheduled.has(i.id)).length
+      ? sidebarItems.filter((i) => (i.needsAction || i.running) && !pausedIds.has(i.id) && !byConv.has(i.id) && !scheduled.has(i.id)).length
       : 0;
     const recencyOrder: string[] = [];
     const recSeen = new Set<string>();

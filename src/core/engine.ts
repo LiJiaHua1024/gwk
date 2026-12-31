@@ -719,7 +719,7 @@ export class GwkEngine extends EventEmitter {
       }
     }
     const conversations = [...convMap.values()].sort((a, b) =>
-      Number(b.open) - Number(a.open) || Number(b.pinWatch) - Number(a.pinWatch) || Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt,
+      Number(b.open) - Number(a.open) || Number(b.pinWatch) - Number(a.pinWatch) || b.updatedAt - a.updatedAt,
     );
     return {
       version: this.version,
@@ -1721,8 +1721,17 @@ export class GwkEngine extends EventEmitter {
       if (sb && sb.items?.length) {
         this.lastSidebar = sb.items;
         this.lastSidebarStrategy = sb.strategy;
-        for (const item of sb.items) {
-          this.store.upsertConversation({ id: item.id, title: item.title, pinned: item.pinned, url: buildConvUrl(item.id, origin) });
+        const baseNow = Date.now();
+        // Preserve Gemini sidebar order (top item gets newest lastSeenAt) so newest tasks are never buried below older ones.
+        for (let i = 0; i < sb.items.length; i++) {
+          const item = sb.items[i];
+          this.store.upsertConversation({
+            id: item.id,
+            title: item.title,
+            pinned: item.pinned,
+            url: buildConvUrl(item.id, origin),
+            now: baseNow + (sb.items.length - i),
+          });
         }
         break;
       }
@@ -1741,12 +1750,15 @@ export class GwkEngine extends EventEmitter {
         lastActivityAt: actor.lastActivityAt,
       });
     }
-    const pinWatchIds = new Set(this.store.listConversations().filter((c) => c.pinWatch).map((c) => c.id));
+    const allStored = this.store.listConversations();
+    const pinWatchIds = new Set(allStored.filter((c) => c.pinWatch).map((c) => c.id));
+    const pausedIds = new Set(allStored.filter((c) => c.paused).map((c) => c.id));
     const plan = planDiscovery({
       sidebarItems: this.lastSidebar,
       targets,
       tabInfos,
       pinWatchIds,
+      pausedIds,
       autoOpenEnabled: this.config.modules["discovery.autoOpen"],
       memoryReclaimEnabled: this.config.modules["discovery.memoryReclaim"],
       dedupeEnabled: this.config.modules["health.dedupeTabs"],

@@ -58,6 +58,7 @@ export function evaluateHealthReload(input: HealthInput): ReloadDecision {
 
   if (
     enabled["health.viewBlockedReload"] &&
+    !input.busy &&
     input.viewBlockedReason &&
     thresholds.viewBlockedReloadSec > 0 &&
     input.viewBlockedSinceMs > 0 &&

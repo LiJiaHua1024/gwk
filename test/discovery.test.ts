@@ -207,3 +207,24 @@ test("planDiscovery: prioritizes flagged chats and urgently evicts idle tabs to 
   });
   assert.deepEqual(plan2.openItems.map((i) => ({ id: i.id, reason: i.reason })), [{ id: "flag-1", reason: "flagged" }]);
 });
+
+test("planDiscovery: never auto-opens paused conversations even when running or flagged", () => {
+  const sidebar: SidebarItem[] = [
+    { id: "paused-run", title: "Paused Running", href: "/app/paused-run", pinned: true, running: true, needsAction: true },
+  ];
+  const plan = planDiscovery({
+    sidebarItems: sidebar,
+    targets: [],
+    tabInfos: new Map(),
+    pinWatchIds: new Set(["paused-run"]),
+    pausedIds: new Set(["paused-run"]),
+    autoOpenEnabled: true,
+    memoryReclaimEnabled: true,
+    dedupeEnabled: true,
+    state: emptyDiscoveryState(),
+    thresholds: { ...DEFAULT_THRESHOLDS, maxOpenTabs: 5, pinnedProbeIntervalSec: 0 },
+    nowMs: 5000,
+    convOf,
+  });
+  assert.equal(plan.openItems.length, 0);
+});

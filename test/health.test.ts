@@ -45,6 +45,20 @@ test("evaluateHealthReload: skeleton reload obeys hourly budget and cooldown", (
   assert.equal(exhausted.budgetExhausted, true);
 });
 
+test("evaluateHealthReload: view-blocked reload skips actively busy tabs", () => {
+  const busyBlocked = {
+    ...baseInput(),
+    busy: true,
+    viewBlockedReason: "history-empty",
+    viewBlockedSinceMs: 10 * 60_000 - 120_000,
+  };
+  assert.equal(evaluateHealthReload({ ...busyBlocked, taskMode: true }).shouldReload, false);
+  assert.deepEqual(evaluateHealthReload({ ...busyBlocked, busy: false }), {
+    shouldReload: true,
+    reason: "view-blocked:history-empty",
+  });
+});
+
 test("planDriftRecovery and FocusLease serialize cleanly", async () => {
   const s1 = planDriftRecovery(undefined, 1000, 2, 5000);
   assert.equal(s1.action, "navigate");
