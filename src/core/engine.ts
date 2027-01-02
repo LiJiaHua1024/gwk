@@ -1272,7 +1272,10 @@ export class GwkEngine extends EventEmitter {
         (reloadDecision.reason === "net-stall" || reloadDecision.reason === "silent-busy")
       ) {
         const hasTaskShell = await actor.session
-          .eval<boolean>("Boolean(document.querySelector('crust-task, remy-plan-pill, computer-use-action-menu'))", 4000)
+          .eval<boolean>(
+            "Boolean(document.querySelector('crust-task, remy-plan-pill, remy-goal-status-badge, remy-confirmation-card-v2, remy-subagents-status-row, remy-output-artifact-card'))",
+            4000,
+          )
           .catch(() => false);
         if (hasTaskShell) {
           actor.everSawTask = true;

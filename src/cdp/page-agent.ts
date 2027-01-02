@@ -1,6 +1,6 @@
 // Builds the versioned browser-injected page agent script (window.__gwkAgent).
 // Pure JS string so it injects identically into any Chromium page with zero bundler dependency.
-export const PAGE_AGENT_VERSION = 2;
+export const PAGE_AGENT_VERSION = 3;
 
 export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string {
   return `(() => {
@@ -322,10 +322,12 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
   };
 
   // Multi-signal passive mode detection: honest "unknown" when signals conflict or are absent.
-  // Note: taskMode (used to exempt dead-stream reload) stays strictly tied to <crust-task> computer-use tasks.
+  // Note: computer-use-action-menu now also appears on bare /app in Chat mode, so only specific Remy/task elements indicate Task mode.
+  const REMY_TASK_SELECTOR = "remy-plan-pill, remy-goal-status-badge, remy-confirmation-card-v2, remy-subagents-status-row, remy-output-artifact-card";
   const detectMode = () => {
     const hasCrust = !!document.querySelector("crust-task");
     const hasRemy = Array.from(document.querySelectorAll("chat-window.is-remy-mode, .is-remy-mode")).some((el) => !el.hidden && el.getAttribute("aria-hidden") !== "true");
+    const hasRemyTaskMarker = !!document.querySelector(REMY_TASK_SELECTOR);
     const segButtons = Array.from(document.querySelectorAll("button.gem-segmented-button-action, [role='tab']"));
     const taskBtn = segButtons.find((b) => /^(任务|工作|Work|Tasks?)$/i.test(text(b)));
     const chatBtn = segButtons.find((b) => /^(对话|聊天|Chat)$/i.test(text(b)));
@@ -336,11 +338,12 @@ export function buildPageAgentScript(urlMatch = "gemini.google.com/app"): string
     const placeholder = bodyBox ? (bodyBox.getAttribute("data-placeholder") || bodyBox.getAttribute("aria-label") || "") : "";
     const modeBtn = document.querySelector('button[data-test-id="bard-mode-menu-button"]');
     const modeBtnText = modeBtn ? text(modeBtn) : "";
-    const signals = { hasCrust, hasRemy, taskActive, chatActive, hasAllowHistory, modeBtnText, placeholder: placeholder.slice(0, 80) };
+    const signals = { hasCrust, hasRemy, hasRemyTaskMarker, taskActive, chatActive, hasAllowHistory, modeBtnText, placeholder: placeholder.slice(0, 80) };
 
     if (hasCrust) return { mode: "task", reason: "crust-task-element", signals };
     if (taskActive && !chatActive) return { mode: "task", reason: "segmented-task-active", signals };
     if (hasAllowHistory) return { mode: "task", reason: "permission-card-present", signals };
+    if (hasRemyTaskMarker && !chatActive) return { mode: "task", reason: "remy-task-element", signals };
     if (/任务|task/i.test(placeholder)) return { mode: "task", reason: "composer-placeholder", signals };
     if (chatActive && !taskActive && !hasAllowHistory && !hasCrust) return { mode: "chat", reason: "segmented-chat-active", signals };
     if (hasRemy) return { mode: "unknown", reason: "merged-remy-layout-needs-menu-probe", signals };
